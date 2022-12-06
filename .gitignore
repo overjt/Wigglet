@@ -1,0 +1,11 @@
+# Archivos generados por el compilador de Go
+*.exe
+*.test
+*.out
+
+# Carpetas generadas por el compilador de Go
+bin/
+pkg/
+
+# Archivos generados por la herramienta de administración de dependencias de Go
+vendor/
