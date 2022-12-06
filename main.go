@@ -23,10 +23,10 @@ func add() {
 		enabled = !enabled
 
 		if enabled {
-			// systray.SetIcon(icon.Data)
+			systray.SetIcon(icon.Dataiconon)
 			systray.SetTooltip("Enabled")
 		} else {
-			// systray.SetIcon(icon.Data)
+			systray.SetIcon(icon.Dataiconoff)
 			systray.SetTooltip("Disabled")
 		}
 	})
@@ -41,7 +41,7 @@ func onReady() {
 	rand.Seed(time.Now().UnixNano())
 	systray.SetTooltip("Disabled")
 	systray.SetTitle("GoAway")
-	systray.SetIcon(icon.Data)
+	systray.SetIcon(icon.Dataiconoff)
 
 	for {
 		if enabled {
