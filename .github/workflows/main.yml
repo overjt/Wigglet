@@ -1,0 +1,56 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v2
+
+    - name: Set up Go
+      uses: actions/setup-go@v2
+      with:
+        go-version: 1.21.6
+
+    - name: Build for Linux
+      run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
+
+    - name: Build for Windows
+      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags "-H=windowsgui" -trimpath -o goaway-windows-amd64.exe
+
+    - name: Build for macOS
+      run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
+
+  release:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+    - name: Upload Release Asset
+      uses: actions/upload-release-asset@v2
+      with:
+        upload_url: ${{ needs.build.outputs.upload_url }}
+        asset_path: ./goaway-linux-amd64
+        asset_name: myapp-linux-amd64
+        asset_content_type: application/octet-stream
+
+    - name: Upload Release Asset
+      uses: actions/upload-release-asset@v2
+      with:
+        upload_url: ${{ needs.build.outputs.upload_url }}
+        asset_path: ./goaway-windows-amd64.exe
+        asset_name: myapp-windows-amd64.exe
+        asset_content_type: application/octet-stream
+
+    - name: Upload Release Asset
+      uses: actions/upload-release-asset@v2
+      with:
+        upload_url: ${{ needs.build.outputs.upload_url }}
+        asset_path: ./goaway-darwin-amd64
+        asset_name: myapp-darwin-amd64
+        asset_content_type: application/octet-stream
