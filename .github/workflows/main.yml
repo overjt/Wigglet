@@ -12,7 +12,12 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v2
-
+      
+    - name: Set up MinGW
+      uses: e-t-l/setup-mingw@patch-1
+      with:
+        platform: x64
+        
     - name: Install Dependencies
       run: |
         sudo apt-get update
@@ -22,7 +27,6 @@ jobs:
         sudo apt-get install -y libpng++-dev
         sudo apt-get install -y xcb libxcb-xkb-dev x11-xkb-utils libx11-xcb-dev libxkbcommon-x11-dev libxkbcommon-dev
 
-
     - name: Set up Go
       uses: actions/setup-go@v2
       with:
@@ -30,19 +34,6 @@ jobs:
 
     - name: Build for Linux
       run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
-
-
-  build-win:
-    runs-on: windows-latest
-
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v2
-
-    - name: Set up MinGW
-      uses: e-t-l/setup-mingw@patch-1
-      with:
-        platform: x64
 
     - name: Build for Windows
       run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
