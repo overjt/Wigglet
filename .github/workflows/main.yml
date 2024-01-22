@@ -43,4 +43,5 @@ jobs:
       with:
         files: |
           goaway-linux-amd64
-          goaway-windows-amd64.exe
+          goaway-windows-amd64.exe        
+        tag_name: ${{ github.ref }}
