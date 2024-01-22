@@ -6,7 +6,7 @@ on:
       - master
 
 jobs:
-  build:
+  build-linux:
     runs-on: ubuntu-latest
 
     steps:
@@ -31,12 +31,27 @@ jobs:
     - name: Build for Linux
       run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
 
+
+  build-win:
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v2
+
+    - name: Set up MinGW
+      uses: egor-tensin/setup-mingw@v2
+      with:
+        platform: x64
+
     - name: Build for Windows
-      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags -H=windowsgui -trimpath -o goaway-windows-amd64.exe
+      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
 
   release:
     runs-on: ubuntu-latest
-    needs: build
+    needs: 
+      - build-linux
+      - build-win
     steps:
     - name: Upload Release Asset
       uses: actions/upload-release-asset@v2
