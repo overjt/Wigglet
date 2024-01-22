@@ -31,11 +31,8 @@ jobs:
     - name: Build for Linux
       run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
 
-    - name: Build for macOS
-      run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
-
     - name: Build for Windows
-      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags "-H=windowsgui" -trimpath -o goaway-windows-amd64.exe
+      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags -H=windowsgui -trimpath -o goaway-windows-amd64.exe
 
   release:
     runs-on: ubuntu-latest
@@ -46,7 +43,7 @@ jobs:
       with:
         upload_url: ${{ needs.build.outputs.upload_url }}
         asset_path: ./goaway-linux-amd64
-        asset_name: myapp-linux-amd64
+        asset_name: goaway-linux-amd64
         asset_content_type: application/octet-stream
 
     - name: Upload Release Asset
@@ -54,13 +51,5 @@ jobs:
       with:
         upload_url: ${{ needs.build.outputs.upload_url }}
         asset_path: ./goaway-windows-amd64.exe
-        asset_name: myapp-windows-amd64.exe
-        asset_content_type: application/octet-stream
-
-    - name: Upload Release Asset
-      uses: actions/upload-release-asset@v2
-      with:
-        upload_url: ${{ needs.build.outputs.upload_url }}
-        asset_path: ./goaway-darwin-amd64
-        asset_name: myapp-darwin-amd64
+        asset_name: goaway-windows-amd64.exe
         asset_content_type: application/octet-stream
