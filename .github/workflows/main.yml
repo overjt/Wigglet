@@ -45,3 +45,8 @@ jobs:
           goaway-linux-amd64
           goaway-windows-amd64.exe        
         tag_name: ${{ github.ref }}
+        body: |
+          Release for ${{ github.ref }}
+        draft: false
+        prerelease: false
+
