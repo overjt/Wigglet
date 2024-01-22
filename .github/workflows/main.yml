@@ -38,22 +38,9 @@ jobs:
     - name: Build for Windows
       run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
 
-  release:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-    - name: Upload Release Asset
-      uses: actions/upload-release-asset@v2
+    - name: Release
+      uses: softprops/action-gh-release@v1
       with:
-        upload_url: ${{ needs.build.outputs.upload_url }}
-        asset_path: ./goaway-linux-amd64
-        asset_name: goaway-linux-amd64
-        asset_content_type: application/octet-stream
-
-    - name: Upload Release Asset
-      uses: actions/upload-release-asset@v2
-      with:
-        upload_url: ${{ needs.build.outputs.upload_url }}
-        asset_path: ./goaway-windows-amd64.exe
-        asset_name: goaway-windows-amd64.exe
-        asset_content_type: application/octet-stream
+        files: |
+          goaway-linux-amd64
+          goaway-windows-amd64.exe
