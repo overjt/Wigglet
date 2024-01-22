@@ -44,7 +44,7 @@ jobs:
         files: |
           goaway-linux-amd64
           goaway-windows-amd64.exe        
-        tag_name: ${{ github.ref }}
+        tag_name: ${{ github.event_name }}-${{ github.sha }}
         body: |
           Release for ${{ github.ref }}
         draft: false
