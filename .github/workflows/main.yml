@@ -31,11 +31,11 @@ jobs:
     - name: Build for Linux
       run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
 
-    - name: Build for Windows
-      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags "-H=windowsgui" -trimpath -o goaway-windows-amd64.exe
-
     - name: Build for macOS
       run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
+
+    - name: Build for Windows
+      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags "-H=windowsgui" -trimpath -o goaway-windows-amd64.exe
 
   release:
     runs-on: ubuntu-latest
