@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand"
+	"runtime"
 	"time"
 
 	"github.com/getlantern/systray"
@@ -18,8 +19,13 @@ func main() {
 }
 
 func add() {
-	fmt.Println("add")
-	hook.Register(hook.KeyDown, []string{"j", "alt", "shift"}, func(e hook.Event) {
+	var shortcuts []string
+	if runtime.GOOS == "darwin" {
+		shortcuts = []string{"cmd", "shift", "j"}
+	} else {
+		shortcuts = []string{"alt", "shift", "j"}
+	}
+	hook.Register(hook.KeyDown, shortcuts, func(e hook.Event) {
 		enabled = !enabled
 
 		if enabled {
@@ -40,7 +46,7 @@ func onReady() {
 
 	rand.Seed(time.Now().UnixNano())
 	systray.SetTooltip("Disabled")
-	systray.SetTitle("GoAway")
+	//systray.SetTitle("GoAway")
 	systray.SetIcon(icon.Dataiconoff)
 
 	for {
