@@ -37,16 +37,56 @@ jobs:
 
     - name: Build for Windows
       run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
+    
+  build_macos:
+    runs-on: macos-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v2
+
+    - name: Set up Go
+      uses: actions/setup-go@v2
+      with:
+        go-version: 1.21.6
+
+    - name: Build for macOS
+      run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [build, build_macos]
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v2
+
+    - name: Upload Linux build
+      uses: actions/upload-artifact@v2
+      with:
+        name: goaway-linux-amd64
+        path: goaway-linux-amd64
+
+    - name: Upload Windows build
+      uses: actions/upload-artifact@v2
+      with:
+        name: goaway-windows-amd64.exe
+        path: goaway-windows-amd64.exe
+
+    - name: Download macOS build
+      uses: actions/download-artifact@v2
+      with:
+        name: goaway-darwin-amd64
 
     - name: Release
       uses: softprops/action-gh-release@v1
       with:
         files: |
           goaway-linux-amd64
-          goaway-windows-amd64.exe        
+          goaway-windows-amd64.exe
+          goaway-darwin-amd64        
         tag_name: ${{ github.event_name }}-${{ github.sha }}
         body: |
           Release for ${{ github.ref }}
         draft: false
         prerelease: false
-
