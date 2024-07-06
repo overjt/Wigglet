@@ -47,6 +47,25 @@ func onReady() {
 	systray.SetTooltip("Disabled")
 	//systray.SetTitle("GoAway")
 	systray.SetIcon(icon.Dataiconoff)
+	mQuit := systray.AddMenuItem("Quit", "Quit the whole app")
+	go func() {
+		<-mQuit.ClickedCh
+		systray.Quit()
+	}()
+
+	mToggle := systray.AddMenuItem("Toggle", "Toggle the app")
+	go func() {
+		<-mToggle.ClickedCh
+		enabled = !enabled
+
+		if enabled {
+			systray.SetIcon(icon.Dataiconon)
+			systray.SetTooltip("Enabled")
+		} else {
+			systray.SetIcon(icon.Dataiconoff)
+			systray.SetTooltip("Disabled")
+		}
+	}()
 
 	for {
 		if enabled {
