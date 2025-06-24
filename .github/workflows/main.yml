@@ -8,85 +8,94 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v2
-      
-    - name: Set up MinGW
-      uses: e-t-l/setup-mingw@patch-1
-      with:
-        platform: x64
-        
-    - name: Install Dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y gcc libc6-dev libgtk-3-dev libayatana-appindicator3-dev
-        sudo apt-get install -y libx11-dev xorg-dev libxtst-dev
-        sudo apt-get install -y xsel xclip
-        sudo apt-get install -y libpng++-dev
-        sudo apt-get install -y xcb libxcb-xkb-dev x11-xkb-utils libx11-xcb-dev libxkbcommon-x11-dev libxkbcommon-dev
+      - name: Checkout repository
+        uses: actions/checkout@v2
 
-    - name: Set up Go
-      uses: actions/setup-go@v2
-      with:
-        go-version: 1.21.6
+      - name: Set up MinGW
+        uses: e-t-l/setup-mingw@patch-1
+        with:
+          platform: x64
 
-    - name: Build for Linux
-      run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc libc6-dev libgtk-3-dev libayatana-appindicator3-dev
+          sudo apt-get install -y libx11-dev xorg-dev libxtst-dev
+          sudo apt-get install -y xsel xclip
+          sudo apt-get install -y libpng++-dev
+          sudo apt-get install -y xcb libxcb-xkb-dev x11-xkb-utils libx11-xcb-dev libxkbcommon-x11-dev libxkbcommon-dev
 
-    - name: Build for Windows
-      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
-    
+      - name: Set up Go
+        uses: actions/setup-go@v2
+        with:
+          go-version: 1.21.6
+
+      - name: Build for Linux
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-linux-amd64
+
+      - name: Build for Windows
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goaway-linux-amd64
+          path: goaway-linux-amd64
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goaway-windows-amd64.exe
+          path: goaway-windows-amd64.exe
+
   build_macos:
     runs-on: macos-latest
-
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v2
+      - name: Checkout repository
+        uses: actions/checkout@v2
 
-    - name: Set up Go
-      uses: actions/setup-go@v2
-      with:
-        go-version: 1.21.6
+      - name: Set up Go
+        uses: actions/setup-go@v2
+        with:
+          go-version: 1.21.6
 
-    - name: Build for macOS
-      run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
+      - name: Build for macOS
+        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
 
-  # release:
-  #   runs-on: ubuntu-latest
-  #   needs: [build, build_macos]
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goaway-darwin-amd64
+          path: goaway-darwin-amd64
 
-  #   steps:
-  #   - name: Checkout repository
-  #     uses: actions/checkout@v2
+  release:
+    runs-on: ubuntu-latest
+    needs: [build, build_macos]
+    steps:
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: goaway-linux-amd64
 
-  #   - name: Upload Linux build
-  #     uses: actions/upload-artifact@v2
-  #     with:
-  #       name: goaway-linux-amd64
-  #       path: goaway-linux-amd64
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: goaway-windows-amd64.exe
 
-  #   - name: Upload Windows build
-  #     uses: actions/upload-artifact@v2
-  #     with:
-  #       name: goaway-windows-amd64.exe
-  #       path: goaway-windows-amd64.exe
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: goaway-darwin-amd64
 
-  #   - name: Download macOS build
-  #     uses: actions/download-artifact@v2
-  #     with:
-  #       name: goaway-darwin-amd64
-
-    - name: Release
-      uses: softprops/action-gh-release@v1
-      with:
-        files: |
-          goaway-linux-amd64
-          goaway-windows-amd64.exe
-          goaway-darwin-amd64        
-        tag_name: ${{ github.event_name }}-${{ github.sha }}
-        body: |
-          Release for ${{ github.ref }}
-        draft: false
-        prerelease: false
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            goaway-linux-amd64
+            goaway-windows-amd64.exe
+            goaway-darwin-amd64
+          tag_name: release-${{ github.sha }}
+          body: Automatic build for ${{ github.sha }}
+          draft: false
+          prerelease: false
