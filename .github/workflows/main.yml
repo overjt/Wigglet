@@ -38,13 +38,13 @@ jobs:
         run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ go build -ldflags -H=windowsgui -o goaway-windows-amd64.exe
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: goaway-linux-amd64
           path: goaway-linux-amd64
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: goaway-windows-amd64.exe
           path: goaway-windows-amd64.exe
@@ -64,7 +64,7 @@ jobs:
         run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: goaway-darwin-amd64
           path: goaway-darwin-amd64
@@ -74,17 +74,17 @@ jobs:
     needs: [build, build_macos]
     steps:
       - name: Download Linux artifact
-        uses: actions/download-artifact@v2
+        uses: actions/download-artifact@v4
         with:
           name: goaway-linux-amd64
 
       - name: Download Windows artifact
-        uses: actions/download-artifact@v2
+        uses: actions/download-artifact@v4
         with:
           name: goaway-windows-amd64.exe
 
       - name: Download macOS artifact
-        uses: actions/download-artifact@v2
+        uses: actions/download-artifact@v4
         with:
           name: goaway-darwin-amd64
 
