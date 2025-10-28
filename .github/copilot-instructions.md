@@ -71,7 +71,7 @@ cd icon
 ## Gotchas
 
 - **No tests exist**: This is GUI/automation code that's difficult to unit test
-- **Version pinning**: Uses Go 1.17 and specific dependency versions - updating requires testing on all platforms
+- **Version constraints**: go.mod specifies Go 1.17 minimum, but CI uses Go 1.21.6 - updating requires testing on all platforms
 - **Display server required**: Cannot run in CI without X11/Wayland/Windows display
 - **Global keyboard hooks**: May require elevated permissions on some systems
 - **macOS signing**: Unsigned builds may trigger Gatekeeper warnings
