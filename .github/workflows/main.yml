@@ -63,11 +63,23 @@ jobs:
       - name: Build for macOS
         run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -o goaway-darwin-amd64
 
-      - name: Upload macOS artifact
+      - name: Create macOS .app bundle
+        run: ./build-macos-app.sh
+
+      - name: Create macOS DMG installer
+        run: ./build-macos-dmg.sh
+
+      - name: Upload macOS binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: goaway-darwin-amd64
           path: goaway-darwin-amd64
+
+      - name: Upload macOS DMG installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: GoAway-Installer.dmg
+          path: build/GoAway-Installer.dmg
 
   release:
     runs-on: ubuntu-latest
@@ -88,6 +100,11 @@ jobs:
         with:
           name: goaway-darwin-amd64
 
+      - name: Download macOS DMG installer
+        uses: actions/download-artifact@v4
+        with:
+          name: GoAway-Installer.dmg
+
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
@@ -95,6 +112,7 @@ jobs:
             goaway-linux-amd64
             goaway-windows-amd64.exe
             goaway-darwin-amd64
+            GoAway-Installer.dmg
           tag_name: release-${{ github.sha }}
           body: Automatic build for ${{ github.sha }}
           draft: false
