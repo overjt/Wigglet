@@ -3,6 +3,8 @@ package main
 import (
 	"math/rand"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/getlantern/systray"
@@ -11,7 +13,11 @@ import (
 	hook "github.com/robotn/gohook"
 )
 
-var enabled = false
+var (
+	enabled   int32 // Using atomic operations instead of direct bool
+	closeOnce sync.Once
+	stopCh    = make(chan struct{})
+)
 
 func main() {
 	systray.Run(onReady, onExit)
@@ -25,56 +31,91 @@ func add() {
 		shortcuts = []string{"alt", "shift", "j"}
 	}
 	hook.Register(hook.KeyDown, shortcuts, func(e hook.Event) {
-		enabled = !enabled
-
-		if enabled {
-			systray.SetIcon(icon.Dataiconon)
-			systray.SetTooltip("Enabled")
-		} else {
-			systray.SetIcon(icon.Dataiconoff)
-			systray.SetTooltip("Disabled")
-		}
+		toggleEnabled()
 	})
 
 	s := hook.Start()
-	<-hook.Process(s)
+
+	// Run in a goroutine that can be stopped
+	go func() {
+		evChan := hook.Process(s)
+		for {
+			select {
+			case <-stopCh:
+				hook.End()
+				return
+			case <-evChan:
+				// Process events
+			}
+		}
+	}()
+}
+
+func toggleEnabled() {
+	var newState int32
+	if atomic.LoadInt32(&enabled) == 0 {
+		newState = 1
+	} else {
+		newState = 0
+	}
+	atomic.StoreInt32(&enabled, newState)
+
+	if newState == 1 {
+		systray.SetIcon(icon.Dataiconon)
+		systray.SetTooltip("Enabled")
+	} else {
+		systray.SetIcon(icon.Dataiconoff)
+		systray.SetTooltip("Disabled")
+	}
 }
 
 func onReady() {
 	go add()
 
-	rand.Seed(time.Now().UnixNano())
+	// Modern random number generation (no need for Seed in Go 1.20+)
+	// rand.Seed is deprecated, the default seed is good enough
 	systray.SetTooltip("Disabled")
 	//systray.SetTitle("GoAway")
 	systray.SetIcon(icon.Dataiconoff)
+
 	mQuit := systray.AddMenuItem("Quit", "Quit the whole app")
-	go func() {
-		<-mQuit.ClickedCh
-		systray.Quit()
-	}()
-
 	mToggle := systray.AddMenuItem("Toggle", "Toggle the app")
-	go func() {
-		<-mToggle.ClickedCh
-		enabled = !enabled
 
-		if enabled {
-			systray.SetIcon(icon.Dataiconon)
-			systray.SetTooltip("Enabled")
-		} else {
-			systray.SetIcon(icon.Dataiconoff)
-			systray.SetTooltip("Disabled")
+	// Handle menu clicks in a single goroutine to prevent goroutine leaks
+	go func() {
+		for {
+			select {
+			case <-mQuit.ClickedCh:
+				systray.Quit()
+				return
+			case <-mToggle.ClickedCh:
+				toggleEnabled()
+			case <-stopCh:
+				return
+			}
 		}
 	}()
+
+	// Main mouse jiggling loop
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 
 	for {
-		if enabled {
-			x, y := robotgo.Location()
-			robotgo.Move(x+rand.Intn(10)-5, y+rand.Intn(10)-5)
+		select {
+		case <-ticker.C:
+			if atomic.LoadInt32(&enabled) == 1 {
+				x, y := robotgo.Location()
+				robotgo.Move(x+rand.Intn(10)-5, y+rand.Intn(10)-5)
+			}
+		case <-stopCh:
+			return
 		}
-		robotgo.MilliSleep(100)
 	}
 }
 
 func onExit() {
+	// Close the stop channel to signal all goroutines to exit
+	closeOnce.Do(func() {
+		close(stopCh)
+	})
 }
