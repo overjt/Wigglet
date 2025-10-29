@@ -9,3 +9,9 @@ pkg/
 
 # Archivos generados por la herramienta de administración de dependencias de Go
 vendor/
+
+# Build artifacts
+build/
+goaway-*
+*.dmg
+*.app
