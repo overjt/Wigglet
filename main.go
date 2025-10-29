@@ -3,6 +3,7 @@ package main
 import (
 	"math/rand"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,10 +14,26 @@ import (
 	hook "github.com/robotn/gohook"
 )
 
+const (
+	maskShiftLeft uint16 = 1 << 0
+	maskMetaLeft  uint16 = 1 << 2
+	maskAltLeft   uint16 = 1 << 3
+
+	maskShiftRight uint16 = 1 << 4
+	maskMetaRight  uint16 = 1 << 6
+	maskAltRight   uint16 = 1 << 7
+
+	maskShift uint16 = maskShiftLeft | maskShiftRight
+	maskAlt   uint16 = maskAltLeft | maskAltRight
+	maskMeta  uint16 = maskMetaLeft | maskMetaRight
+)
+
 var (
-	enabled   int32 // Using atomic operations instead of direct bool
-	closeOnce sync.Once
-	stopCh    = make(chan struct{})
+	enabled         int32 // Using atomic operations instead of direct bool
+	shortcutArmed   int32 = 1
+	closeOnce       sync.Once
+	stopCh          = make(chan struct{})
+	shortcutKeyCode = hook.Keycode["j"]
 )
 
 func main() {
@@ -24,29 +41,66 @@ func main() {
 }
 
 func add() {
-	var shortcuts []string
 	if runtime.GOOS == "darwin" {
-		shortcuts = []string{"cmd", "shift", "j"}
-	} else {
-		shortcuts = []string{"alt", "shift", "j"}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 	}
-	hook.Register(hook.KeyDown, shortcuts, func(e hook.Event) {
-		toggleEnabled()
-	})
 
-	s := hook.Start()
-	evChan := hook.Process(s)
-	
-	// Block and process events until stopped.
-	// Process() internally runs a goroutine that continuously processes
-	// keyboard events and calls registered callbacks. The returned channel
-	// only signals when processing is complete (after hook.End() is called).
-	select {
-	case <-stopCh:
-		hook.End()
-	case <-evChan:
-		// Process completed
+	events := hook.Start()
+	defer hook.End()
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		case e, ok := <-events:
+			if !ok {
+				return
+			}
+			handleHookEvent(e)
+		}
 	}
+}
+
+func handleHookEvent(e hook.Event) {
+	switch e.Kind {
+	case hook.KeyDown, hook.KeyHold:
+		if shortcutPressed(e) && atomic.CompareAndSwapInt32(&shortcutArmed, 1, 0) {
+			toggleEnabled()
+		}
+	case hook.KeyUp:
+		if isShortcutKey(e) {
+			atomic.StoreInt32(&shortcutArmed, 1)
+		}
+	}
+}
+
+func shortcutPressed(e hook.Event) bool {
+	if !isShortcutKey(e) {
+		return false
+	}
+
+	if e.Mask&maskShift == 0 {
+		return false
+	}
+
+	if runtime.GOOS == "darwin" {
+		return e.Mask&maskMeta != 0
+	}
+
+	return e.Mask&maskAlt != 0
+}
+
+func isShortcutKey(e hook.Event) bool {
+	if shortcutKeyCode != 0 && e.Keycode == shortcutKeyCode {
+		return true
+	}
+
+	if e.Keychar == 0 {
+		return false
+	}
+
+	return strings.EqualFold(string(e.Keychar), "j")
 }
 
 func toggleEnabled() {
