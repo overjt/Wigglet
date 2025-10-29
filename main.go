@@ -35,20 +35,15 @@ func add() {
 	})
 
 	s := hook.Start()
-
-	// Run in a goroutine that can be stopped
-	go func() {
-		evChan := hook.Process(s)
-		for {
-			select {
-			case <-stopCh:
-				hook.End()
-				return
-			case <-evChan:
-				// Process events
-			}
-		}
-	}()
+	evChan := hook.Process(s)
+	
+	// Block and process events until stopped
+	select {
+	case <-stopCh:
+		hook.End()
+	case <-evChan:
+		// Process completed
+	}
 }
 
 func toggleEnabled() {
