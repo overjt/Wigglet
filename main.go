@@ -35,20 +35,18 @@ func add() {
 	})
 
 	s := hook.Start()
-
-	// Run in a goroutine that can be stopped
-	go func() {
-		evChan := hook.Process(s)
-		for {
-			select {
-			case <-stopCh:
-				hook.End()
-				return
-			case <-evChan:
-				// Process events
-			}
-		}
-	}()
+	evChan := hook.Process(s)
+	
+	// Block and process events until stopped.
+	// Process() internally runs a goroutine that continuously processes
+	// keyboard events and calls registered callbacks. The returned channel
+	// only signals when processing is complete (after hook.End() is called).
+	select {
+	case <-stopCh:
+		hook.End()
+	case <-evChan:
+		// Process completed
+	}
 }
 
 func toggleEnabled() {
