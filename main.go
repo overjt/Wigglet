@@ -37,7 +37,10 @@ func add() {
 	s := hook.Start()
 	evChan := hook.Process(s)
 	
-	// Block and process events until stopped
+	// Block and process events until stopped.
+	// Process() internally runs a goroutine that continuously processes
+	// keyboard events and calls registered callbacks. The returned channel
+	// only signals when processing is complete (after hook.End() is called).
 	select {
 	case <-stopCh:
 		hook.End()
