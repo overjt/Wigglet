@@ -34,6 +34,13 @@ Download the **ZigAway-Installer.dmg** from the [latest release](https://github.
 > If you prefer no warning at all, build from source (see below): a binary
 > compiled on your own machine is not quarantined.
 
+**Accessibility permission (required)**: moving the cursor needs macOS
+Accessibility control. On first launch ZigAway asks the system to prompt you;
+grant it under **System Settings → Privacy & Security → Accessibility**.
+Without it, everything works except the cursor won't move (macOS drops the
+events silently). Since builds are ad-hoc signed, re-grant after each update
+if the toggle stops working.
+
 ### Linux
 
 Download the **zigaway-linux-amd64** binary from the [latest release](https://github.com/overjt/goaway/releases/latest):

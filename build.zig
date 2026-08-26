@@ -33,6 +33,7 @@ fn configureForOs(b: *std.Build, mod: *std.Build.Module, exe: *std.Build.Step.Co
             mod.linkFramework("CoreGraphics", .{});
             mod.linkFramework("CoreFoundation", .{});
             mod.linkFramework("Carbon", .{});
+            mod.linkFramework("ApplicationServices", .{});
         },
         .linux => {
             mod.link_libc = true;
