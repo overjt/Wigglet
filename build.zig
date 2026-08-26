@@ -20,13 +20,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const exe = b.addExecutable(.{ .name = "zigaway", .root_module = exe_mod });
-    configureForOs(exe_mod, exe, target.result.os.tag);
+    configureForOs(b, exe_mod, exe, target.result);
 
     b.installArtifact(exe);
 }
 
-fn configureForOs(mod: *std.Build.Module, exe: *std.Build.Step.Compile, os: std.Target.Os.Tag) void {
-    switch (os) {
+fn configureForOs(b: *std.Build, mod: *std.Build.Module, exe: *std.Build.Step.Compile, target: std.Target) void {
+    switch (target.os.tag) {
         .macos => {
             mod.link_libc = true;
             mod.linkSystemLibrary("objc", .{});
@@ -36,6 +36,8 @@ fn configureForOs(mod: *std.Build.Module, exe: *std.Build.Step.Compile, os: std.
         },
         .linux => {
             mod.link_libc = true;
+            const multiarch = std.fmt.allocPrint(b.allocator, "/usr/lib/{s}-linux-gnu", .{@tagName(target.cpu.arch)}) catch @panic("OOM");
+            mod.addLibraryPath(.{ .cwd_relative = multiarch });
             inline for (.{
                 "X11",
                 "Xtst",
