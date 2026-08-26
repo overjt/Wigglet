@@ -22,6 +22,18 @@ Download the **ZigAway-Installer.dmg** from the [latest release](https://github.
 3. Launch ZigAway from your Applications folder
 4. The app will appear in your system tray
 
+> **First launch warning?** ZigAway is not signed with an Apple Developer ID
+> certificate, so recent macOS versions may show a misleading
+> *"ZigAway is damaged and can't be opened"* alert (Gatekeeper quarantine).
+> The app is fine — remove the quarantine flag with:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/ZigAway.app
+> ```
+>
+> If you prefer no warning at all, build from source (see below): a binary
+> compiled on your own machine is not quarantined.
+
 ### Linux
 
 Download the **zigaway-linux-amd64** binary from the [latest release](https://github.com/overjt/goaway/releases/latest):
