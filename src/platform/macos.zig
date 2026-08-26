@@ -49,6 +49,39 @@ extern "CoreGraphics" fn CGEventCreateMouseEvent(source: ?*anyopaque, mouse_type
 extern "CoreGraphics" fn CGEventPost(tap: u32, event: ?*anyopaque) void;
 
 extern "CoreFoundation" fn CFRelease(cf: ?*anyopaque) void;
+extern "CoreFoundation" fn CFDictionaryCreate(
+    allocator: ?*anyopaque,
+    keys: [*]const ?*const anyopaque,
+    values: [*]const ?*const anyopaque,
+    num_values: isize,
+    key_callbacks: ?*const anyopaque,
+    value_callbacks: ?*const anyopaque,
+) ?*anyopaque;
+extern const kCFBooleanTrue: *const anyopaque;
+extern const kCFTypeDictionaryKeyCallBacks: opaque {};
+extern const kCFTypeDictionaryValueCallBacks: opaque {};
+
+/// Moving the cursor via CGEventPost requires the Accessibility (AX) trust.
+/// Without it events are dropped silently, so on startup we ask the system
+/// to prompt the user when the grant is missing (ad-hoc signatures change
+/// on every build, which invalidates previous grants).
+extern "ApplicationServices" fn AXIsProcessTrustedWithOptions(options: ?*anyopaque) bool;
+extern "ApplicationServices" const kAXTrustedCheckOptionPrompt: *const anyopaque;
+
+fn ensureAccessibilityPrompt() void {
+    const keys = [_]?*const anyopaque{kAXTrustedCheckOptionPrompt};
+    const values = [_]?*const anyopaque{kCFBooleanTrue};
+    const options = CFDictionaryCreate(
+        null,
+        &keys,
+        &values,
+        1,
+        @ptrCast(&kCFTypeDictionaryKeyCallBacks),
+        @ptrCast(&kCFTypeDictionaryValueCallBacks),
+    ) orelse return;
+    defer CFRelease(options);
+    _ = AXIsProcessTrustedWithOptions(options);
+}
 
 /// libdispatch (in libSystem): used to marshal tray updates to the main
 /// thread, honoring the TrayController contract. `dispatch_get_main_queue`
@@ -115,6 +148,8 @@ pub const Platform = struct {
         g_on_quit = opts.on_quit;
 
         if (dlopen(appkit_path, rtld_now) == null) return error.CocoaUnavailable;
+
+        ensureAccessibilityPrompt();
 
         try installTray();
 
