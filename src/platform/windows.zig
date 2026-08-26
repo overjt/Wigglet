@@ -31,8 +31,8 @@ const WM_HOTKEY = 0x0312;
 
 const tray_callback_msg: UINT = WM_APP + 1;
 const hotkey_id: i32 = 1;
-const menu_toggle_id: usize = 1;
-const menu_quit_id: usize = 2;
+const menu_toggle_id: i32 = 1;
+const menu_quit_id: i32 = 2;
 const tray_icon_id: UINT = 1;
 
 const NIM_ADD: DWORD = 0;
@@ -178,6 +178,15 @@ extern "shell32" fn Shell_NotifyIconW(dwMessage: DWORD, lpData: *NOTIFYICONDATAW
 const icon_on_png = @embedFile("iconon-white.png");
 const icon_off_png = @embedFile("iconoff-white.png");
 
+/// `CreateIconFromResourceEx` accepts raw PNG data, but requires the buffer
+/// to be DWORD-aligned — `@embedFile` only guarantees byte alignment, so the
+/// bytes are copied to an aligned stack buffer first.
+fn pngToIcon(comptime png: []const u8) HICON {
+    var buf: [png.len]u8 align(4) = undefined;
+    @memcpy(&buf, png);
+    return CreateIconFromResourceEx(&buf, @intCast(png.len), 1, 0x00030000, 32, 32, 0);
+}
+
 const class_name_w = std.unicode.utf8ToUtf16LeStringLiteral(app_class_name);
 const toggle_label_w = std.unicode.utf8ToUtf16LeStringLiteral(menu_toggle_label);
 const quit_label_w = std.unicode.utf8ToUtf16LeStringLiteral(menu_quit_label);
@@ -238,16 +247,16 @@ pub const Platform = struct {
             g_self = null;
         };
 
-        inst.icon_on = CreateIconFromResourceEx(icon_on_png.ptr, @intCast(icon_on_png.len), 1, 0x00030000, 32, 32, 0) orelse return error.CreateIconFailed;
+        inst.icon_on = pngToIcon(icon_on_png) orelse return error.CreateIconFailed;
         errdefer _ = DestroyIcon(inst.icon_on);
-        inst.icon_off = CreateIconFromResourceEx(icon_off_png.ptr, @intCast(icon_off_png.len), 1, 0x00030000, 32, 32, 0) orelse return error.CreateIconFailed;
+        inst.icon_off = pngToIcon(icon_off_png) orelse return error.CreateIconFailed;
         errdefer _ = DestroyIcon(inst.icon_off);
 
         inst.menu = CreatePopupMenu();
         if (inst.menu == null) return error.CreatePopupMenuFailed;
         errdefer _ = DestroyMenu(inst.menu);
-        if (AppendMenuW(inst.menu, MF_STRING, menu_toggle_id, toggle_label_w) == 0) return error.AppendMenuFailed;
-        if (AppendMenuW(inst.menu, MF_STRING, menu_quit_id, quit_label_w) == 0) return error.AppendMenuFailed;
+        if (AppendMenuW(inst.menu, MF_STRING, @intCast(menu_toggle_id), toggle_label_w) == 0) return error.AppendMenuFailed;
+        if (AppendMenuW(inst.menu, MF_STRING, @intCast(menu_quit_id), quit_label_w) == 0) return error.AppendMenuFailed;
 
         inst.hwnd = CreateWindowExW(WS_OVERLAPPED, class_name_w, class_name_w, WS_OVERLAPPED, 0, 0, 0, 0, null, null, hinstance, null);
         if (inst.hwnd == null) return error.CreateWindowFailed;
@@ -268,7 +277,7 @@ pub const Platform = struct {
 
         return .{
             .gpa = opts.gpa,
-            .mover = .{ .ctx = inst, .moveByFn = moveByImpl },
+            .mover = .{ .ctx = inst, .getPosFn = getPosImpl, .moveToFn = moveToImpl },
             .tray = .{ .ctx = inst, .setEnabledFn = setEnabledImpl },
             .inst = inst,
         };
@@ -301,7 +310,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) L
     switch (msg) {
         WM_HOTKEY => {
             if (g_self) |inst| {
-                if (wParam == 1) inst.on_toggle.fire();
+                if (wParam == @as(usize, @intCast(hotkey_id))) inst.on_toggle.fire();
             }
         },
         tray_callback_msg => {
@@ -313,9 +322,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) L
                     _ = GetCursorPos(&pt);
                     const cmd = TrackPopupMenu(inst.menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null);
                     _ = PostMessageW(hwnd, WM_NULL, 0, 0);
-                    if (cmd == 1) {
+                    if (cmd == menu_toggle_id) {
                         inst.on_toggle.fire();
-                    } else if (cmd == 2) {
+                    } else if (cmd == menu_quit_id) {
                         inst.on_quit();
                         _ = DestroyWindow(hwnd);
                     }
@@ -328,12 +337,16 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) L
     return 0;
 }
 
-fn moveByImpl(ctx: *anyopaque, delta: types.Point) void {
-    const inst: *Instance = @ptrCast(@alignCast(ctx));
-    _ = inst;
+fn getPosImpl(ctx: *anyopaque) types.Point {
+    _ = ctx;
     var pt: POINT = undefined;
-    if (GetCursorPos(&pt) == 0) return;
-    _ = SetCursorPos(pt.x + delta.x, pt.y + delta.y);
+    if (GetCursorPos(&pt) == 0) return .{ .x = 0, .y = 0 };
+    return .{ .x = pt.x, .y = pt.y };
+}
+
+fn moveToImpl(ctx: *anyopaque, target: types.Point) void {
+    _ = ctx;
+    _ = SetCursorPos(target.x, target.y);
 }
 
 fn setEnabledImpl(ctx: *anyopaque, enabled: bool) void {
@@ -349,11 +362,4 @@ fn copyTip(dest: []u16, src: []const u16) void {
     const n = @min(src.len, dest.len - 1);
     @memcpy(dest[0..n], src[0..n]);
     dest[n] = 0;
-}
-
-comptime {
-    _ = &InitOptions;
-    _ = &Platform.init;
-    _ = &Platform.deinit;
-    _ = &Platform.run;
 }

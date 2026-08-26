@@ -10,7 +10,7 @@ pub const Jitter = struct {
     range: i32,
 
     pub fn init(seed: u64) Jitter {
-        return initWithRange(seed, config.max_delta_px);
+        return initWithRange(seed, config.default_max_delta_px);
     }
 
     pub fn initWithRange(seed: u64, range: i32) Jitter {

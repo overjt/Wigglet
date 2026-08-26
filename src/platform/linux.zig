@@ -22,15 +22,20 @@ const Impl = struct {
     mouse_display: ?*Display,
     hotkey_display: ?*Display,
     indicator: ?*anyopaque,
+    /// Signals the hotkey thread to exit; joined in `deinit` so the display
+    /// and this struct are never freed while the thread still uses them.
+    hotkey_running: std.atomic.Value(bool),
+    hotkey_thread: ?std.Thread,
+    icon_on_buf: [160]u8 = undefined,
+    icon_off_buf: [160]u8 = undefined,
+    icon_on_path: [:0]const u8 = "",
+    icon_off_path: [:0]const u8 = "",
 };
 
 var shared_impl: ?*Impl = null;
 
 const icon_off_png = @embedFile("iconoff-white.png");
 const icon_on_png = @embedFile("iconon-white.png");
-
-const icon_off_path = "/tmp/zigaway-icon-off.png";
-const icon_on_path = "/tmp/zigaway-icon-on.png";
 
 const key_press_event: c_int = 2;
 const key_press_mask: c_long = 1;
@@ -44,12 +49,35 @@ const base_mods: c_uint = shift_mask | mod1_mask;
 const grab_mode_async: c_int = 1;
 const xk_j: c_ulong = 0x6A;
 
+/// Wake up the hotkey loop at this cadence to re-check the running flag.
+const hotkey_poll_ms: i32 = 200;
+
 const indicator_category_application_status: c_uint = 1;
 const indicator_status_active: c_uint = 1;
 const g_priority_default_idle: c_int = 200;
 
+const XKeyEvent = extern struct {
+    type_: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: ?*Display,
+    window: c_ulong,
+    root: c_ulong,
+    subwindow: c_ulong,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    keycode: c_uint,
+    same_screen: c_int,
+};
+
+/// Big enough to hold any Xlib event; members overlay the raw bytes.
 const XEvent = extern union {
     type_: c_int,
+    xkey: XKeyEvent,
     pad: [236]u8,
 };
 
@@ -75,7 +103,7 @@ extern fn XTestFakeMotionEvent(
     y: c_int,
     delay: c_ulong,
 ) c_int;
-extern fn XKeysymToKeycode(display: *Display, keysym: c_ulong) c_int;
+extern fn XKeysymToKeycode(display: *Display, keysym: c_ulong) c_uint;
 extern fn XGrabKey(
     display: *Display,
     keycode: c_int,
@@ -87,6 +115,9 @@ extern fn XGrabKey(
 ) c_int;
 extern fn XSelectInput(display: *Display, w: c_ulong, event_mask: c_long) c_int;
 extern fn XNextEvent(display: *Display, event_return: *XEvent) c_int;
+extern fn XConnectionNumber(display: *Display) c_int;
+
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]u8;
 
 extern fn gtk_init(argc: ?*c_int, argv: ?*?*?*u8) void;
 extern fn gtk_main() void;
@@ -125,12 +156,6 @@ pub const Platform = struct {
     tray: types.TrayController,
 
     pub fn init(opts: InitOptions) !Platform {
-        var threaded_io: std.Io.Threaded = undefined;
-        threaded_io = std.Io.Threaded.init(opts.gpa, .{});
-        const io = threaded_io.io();
-        try writeEmbeddedIcons(io);
-        threaded_io.deinit();
-
         const impl = try opts.gpa.create(Impl);
         errdefer opts.gpa.destroy(impl);
         impl.* = .{
@@ -140,6 +165,8 @@ pub const Platform = struct {
             .mouse_display = null,
             .hotkey_display = null,
             .indicator = null,
+            .hotkey_running = std.atomic.Value(bool).init(true),
+            .hotkey_thread = null,
         };
 
         impl.mouse_display = XOpenDisplay(null) orelse return error.X11OpenDisplayFailed;
@@ -147,13 +174,17 @@ pub const Platform = struct {
         impl.hotkey_display = XOpenDisplay(null) orelse return error.X11OpenDisplayFailed;
         errdefer _ = XCloseDisplay(impl.hotkey_display.?);
 
+        try setupIconFiles(opts.gpa, impl);
+
         gtk_init(null, null);
 
-        const ind = app_indicator_new(app_name, icon_off_path, indicator_category_application_status) orelse return error.AppIndicatorInitFailed;
+        // app_indicator takes icon paths (not pixbufs), so the embedded PNGs
+        // were materialized to files above.
+        const ind = app_indicator_new(app_name, impl.icon_off_path.ptr, indicator_category_application_status) orelse return error.AppIndicatorInitFailed;
         impl.indicator = ind;
         shared_impl = impl;
         app_indicator_set_status(ind, indicator_status_active);
-        app_indicator_set_icon_full(ind, icon_off_path, tooltip_disabled);
+        app_indicator_set_icon_full(ind, impl.icon_off_path.ptr, tooltip_disabled);
         app_indicator_set_title(ind, app_name);
 
         const menu = gtk_menu_new() orelse return error.GtkMenuFailed;
@@ -167,20 +198,23 @@ pub const Platform = struct {
         gtk_widget_show(quit_item);
         app_indicator_set_menu(ind, menu);
 
-        const hotkey_thread = std.Thread.spawn(.{}, hotkeyLoop, .{impl}) catch return error.X11HotkeyThreadSpawnFailed;
-        hotkey_thread.detach();
+        impl.hotkey_thread = std.Thread.spawn(.{}, hotkeyLoop, .{impl}) catch return error.X11HotkeyThreadSpawnFailed;
 
         return .{
             .gpa = opts.gpa,
-            .mover = .{ .ctx = impl, .moveByFn = moveByTrampoline },
+            .mover = .{ .ctx = impl, .getPosFn = getPosTrampoline, .moveToFn = moveToTrampoline },
             .tray = .{ .ctx = impl, .setEnabledFn = setEnabledTrampoline },
         };
     }
 
     pub fn deinit(self: *Platform) void {
         const impl: *Impl = @ptrCast(@alignCast(self.mover.ctx));
+        impl.hotkey_running.store(false, .seq_cst);
+        if (impl.hotkey_thread) |t| t.join();
         if (impl.mouse_display) |d| _ = XCloseDisplay(d);
         impl.mouse_display = null;
+        if (impl.hotkey_display) |d| _ = XCloseDisplay(d);
+        impl.hotkey_display = null;
         if (shared_impl == impl) shared_impl = null;
         self.gpa.destroy(impl);
         self.mover = undefined;
@@ -193,16 +227,47 @@ pub const Platform = struct {
     }
 };
 
-fn writeEmbeddedIcons(io: std.Io) !void {
-    var tmp = try std.Io.Dir.openDirAbsolute(io, "/tmp", .{});
-    defer tmp.close(io);
-    try tmp.writeFile(io, .{ .sub_path = "zigaway-icon-off.png", .data = icon_off_png });
-    try tmp.writeFile(io, .{ .sub_path = "zigaway-icon-on.png", .data = icon_on_png });
+/// Writes the embedded tray icons to per-process files and records their
+/// paths in `impl`. Prefers XDG_RUNTIME_DIR (tmpfs, per-user) and falls back
+/// to /tmp; the PID in the name avoids collisions between users/instances
+/// and symlink-squatting on predictable paths.
+fn setupIconFiles(gpa: std.mem.Allocator, impl: *Impl) !void {
+    const pid = std.os.linux.getpid();
+    var on_name_buf: [48]u8 = undefined;
+    var off_name_buf: [48]u8 = undefined;
+    const on_name = std.fmt.bufPrint(&on_name_buf, "zigaway-{d}-on.png", .{pid}) catch unreachable;
+    const off_name = std.fmt.bufPrint(&off_name_buf, "zigaway-{d}-off.png", .{pid}) catch unreachable;
+
+    var dir: []const u8 = "/tmp";
+    if (getenv("XDG_RUNTIME_DIR")) |xdg| {
+        const xdg_slice: [:0]const u8 = std.mem.span(xdg);
+        if (writeIconFiles(gpa, xdg_slice, on_name, off_name)) {
+            dir = xdg_slice;
+        } else |_| {
+            try writeIconFiles(gpa, "/tmp", on_name, off_name);
+        }
+    } else {
+        try writeIconFiles(gpa, "/tmp", on_name, off_name);
+    }
+
+    impl.icon_on_path = std.fmt.bufPrintZ(&impl.icon_on_buf, "{s}/{s}", .{ dir, on_name }) catch return error.IconPathTooLong;
+    impl.icon_off_path = std.fmt.bufPrintZ(&impl.icon_off_buf, "{s}/{s}", .{ dir, off_name }) catch return error.IconPathTooLong;
 }
 
-fn moveByTrampoline(ctx: *anyopaque, delta: types.Point) void {
+fn writeIconFiles(gpa: std.mem.Allocator, dir_path: []const u8, on_name: []const u8, off_name: []const u8) !void {
+    var threaded_io: std.Io.Threaded = undefined;
+    threaded_io = std.Io.Threaded.init(gpa, .{});
+    defer threaded_io.deinit();
+    const io = threaded_io.io();
+    var dir = try std.Io.Dir.openDirAbsolute(io, dir_path, .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = on_name, .data = icon_on_png });
+    try dir.writeFile(io, .{ .sub_path = off_name, .data = icon_off_png });
+}
+
+fn getPosTrampoline(ctx: *anyopaque) types.Point {
     const impl: *Impl = @ptrCast(@alignCast(ctx));
-    const d = impl.mouse_display orelse return;
+    const d = impl.mouse_display orelse return .{ .x = 0, .y = 0 };
     var root_return: c_ulong = undefined;
     var child_return: c_ulong = undefined;
     var root_x: c_int = undefined;
@@ -210,15 +275,17 @@ fn moveByTrampoline(ctx: *anyopaque, delta: types.Point) void {
     var win_x: c_int = undefined;
     var win_y: c_int = undefined;
     var mask: c_uint = undefined;
-    if (XQueryPointer(d, XDefaultRootWindow(d), &root_return, &child_return, &root_x, &root_y, &win_x, &win_y, &mask) == 0) return;
-    const target_x = clampCoord(@as(i64, root_x) + delta.x);
-    const target_y = clampCoord(@as(i64, root_y) + delta.y);
-    _ = XTestFakeMotionEvent(d, -1, target_x, target_y, 0);
-    _ = XFlush(d);
+    if (XQueryPointer(d, XDefaultRootWindow(d), &root_return, &child_return, &root_x, &root_y, &win_x, &win_y, &mask) == 0) {
+        return .{ .x = 0, .y = 0 };
+    }
+    return .{ .x = root_x, .y = root_y };
 }
 
-fn clampCoord(v: i64) c_int {
-    return @intCast(std.math.clamp(v, @as(i64, std.math.minInt(c_int)), @as(i64, std.math.maxInt(c_int))));
+fn moveToTrampoline(ctx: *anyopaque, target: types.Point) void {
+    const impl: *Impl = @ptrCast(@alignCast(ctx));
+    const d = impl.mouse_display orelse return;
+    _ = XTestFakeMotionEvent(d, -1, target.x, target.y, 0);
+    _ = XFlush(d);
 }
 
 fn setEnabledTrampoline(ctx: *anyopaque, enabled: bool) void {
@@ -235,10 +302,10 @@ fn applyEnabledIdle(data: ?*anyopaque) callconv(.c) c_int {
     const impl = shared_impl orelse return 0;
     const ind = impl.indicator orelse return 0;
     if (enabled) {
-        app_indicator_set_icon_full(ind, icon_on_path, tooltip_enabled);
+        app_indicator_set_icon_full(ind, impl.icon_on_path.ptr, tooltip_enabled);
         app_indicator_set_title(ind, tooltip_enabled);
     } else {
-        app_indicator_set_icon_full(ind, icon_off_path, tooltip_disabled);
+        app_indicator_set_icon_full(ind, impl.icon_off_path.ptr, tooltip_disabled);
         app_indicator_set_title(ind, tooltip_disabled);
     }
     return 0;
@@ -257,6 +324,9 @@ fn quitActivated(widget: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {
     gtk_main_quit();
 }
 
+/// Blocks on the hotkey X connection but wakes up periodically via poll() so
+/// it can exit promptly when `hotkey_running` clears — no detached thread
+/// outliving the display, no use-after-free at shutdown.
 fn hotkeyLoop(impl: *Impl) void {
     const d = impl.hotkey_display orelse return;
     const root = XDefaultRootWindow(d);
@@ -269,12 +339,20 @@ fn hotkeyLoop(impl: *Impl) void {
         base_mods | mod2_mask,
         base_mods | lock_mask | mod2_mask,
     }) |mods| {
-        _ = XGrabKey(d, keycode, mods, root, 0, grab_mode_async, grab_mode_async);
+        _ = XGrabKey(d, @intCast(keycode), mods, root, 0, grab_mode_async, grab_mode_async);
     }
     _ = XFlush(d);
-    var ev: XEvent = undefined;
-    while (true) {
+
+    const fd = XConnectionNumber(d);
+    while (impl.hotkey_running.load(.seq_cst)) {
+        var fds = [1]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+        const ready = std.posix.poll(&fds, hotkey_poll_ms) catch break;
+        if (ready == 0) continue;
+        var ev: XEvent = undefined;
         _ = XNextEvent(d, &ev);
-        if (ev.type_ == key_press_event) impl.on_toggle.fire();
+        // Only the grabbed combo toggles; ignore any other stray key events.
+        if (ev.xkey.type_ == key_press_event and ev.xkey.keycode == keycode) {
+            impl.on_toggle.fire();
+        }
     }
 }
