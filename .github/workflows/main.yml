@@ -56,14 +56,14 @@ jobs:
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zigaway-$VERSION-linux-amd64
-          path: stage/zigaway-$VERSION-linux-amd64
+          name: zigaway-${{ env.VERSION }}-linux-amd64
+          path: stage/zigaway-${{ env.VERSION }}-linux-amd64
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zigaway-$VERSION-windows-amd64.exe
-          path: stage/zigaway-$VERSION-windows-amd64.exe
+          name: zigaway-${{ env.VERSION }}-windows-amd64.exe
+          path: stage/zigaway-${{ env.VERSION }}-windows-amd64.exe
 
   build_macos:
     runs-on: macos-14
@@ -103,14 +103,14 @@ jobs:
       - name: Upload macOS binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zigaway-$VERSION-darwin-arm64
-          path: zigaway-$VERSION-darwin-arm64
+          name: zigaway-${{ env.VERSION }}-darwin-arm64
+          path: zigaway-${{ env.VERSION }}-darwin-arm64
 
       - name: Upload macOS DMG installer
         uses: actions/upload-artifact@v4
         with:
-          name: ZigAway-$VERSION-Installer.dmg
-          path: build/ZigAway-$VERSION-Installer.dmg
+          name: ZigAway-${{ env.VERSION }}-Installer.dmg
+          path: build/ZigAway-${{ env.VERSION }}-Installer.dmg
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -125,31 +125,31 @@ jobs:
       - name: Download Linux artifact
         uses: actions/download-artifact@v4
         with:
-          name: zigaway-$VERSION-linux-amd64
+          name: zigaway-${{ env.VERSION }}-linux-amd64
 
       - name: Download Windows artifact
         uses: actions/download-artifact@v4
         with:
-          name: zigaway-$VERSION-windows-amd64.exe
+          name: zigaway-${{ env.VERSION }}-windows-amd64.exe
 
       - name: Download macOS artifact
         uses: actions/download-artifact@v4
         with:
-          name: zigaway-$VERSION-darwin-arm64
+          name: zigaway-${{ env.VERSION }}-darwin-arm64
 
       - name: Download macOS DMG installer
         uses: actions/download-artifact@v4
         with:
-          name: ZigAway-$VERSION-Installer.dmg
+          name: ZigAway-${{ env.VERSION }}-Installer.dmg
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            zigaway-$VERSION-linux-amd64
-            zigaway-$VERSION-windows-amd64.exe
-            zigaway-$VERSION-darwin-arm64
-            ZigAway-$VERSION-Installer.dmg
+            zigaway-${{ env.VERSION }}-linux-amd64
+            zigaway-${{ env.VERSION }}-windows-amd64.exe
+            zigaway-${{ env.VERSION }}-darwin-arm64
+            ZigAway-${{ env.VERSION }}-Installer.dmg
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           draft: false
