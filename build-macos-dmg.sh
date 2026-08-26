@@ -1,15 +1,15 @@
 #!/bin/bash
 
-# Script to create a macOS DMG installer for GoAway
+# Script to create a macOS DMG installer for ZigAway
 # This creates a drag-and-drop installer with a link to /Applications
 
 set -e
 
-APP_NAME="GoAway"
+APP_NAME="ZigAway"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
-DMG_NAME="GoAway-Installer.dmg"
-DMG_TEMP_NAME="GoAway-Installer-temp.dmg"
+DMG_NAME="ZigAway-Installer.dmg"
+DMG_TEMP_NAME="ZigAway-Installer-temp.dmg"
 VOLUME_NAME="${APP_NAME}"
 DMG_DIR="${BUILD_DIR}/dmg"
 

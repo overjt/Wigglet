@@ -1,17 +1,7 @@
-# Archivos generados por el compilador de Go
-*.exe
-*.test
-*.out
-
-# Carpetas generadas por el compilador de Go
-bin/
-pkg/
-
-# Archivos generados por la herramienta de administración de dependencias de Go
-vendor/
-
-# Build artifacts
+.zig-cache/
+zig-out/
+dist/
 build/
-goaway-*
 *.dmg
-*.app
+.DS_Store
+.opencode/goals/

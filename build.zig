@@ -1,0 +1,54 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const test_step = b.step("test", "Run core unit tests");
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("src/core_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const unit_tests = b.addTest(.{ .root_module = test_mod });
+    const run_unit_tests = b.addRunArtifact(unit_tests);
+    test_step.dependOn(&run_unit_tests.step);
+
+    const exe_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const exe = b.addExecutable(.{ .name = "zigaway", .root_module = exe_mod });
+    configureForOs(exe_mod, exe, target.result.os.tag);
+
+    b.installArtifact(exe);
+}
+
+fn configureForOs(mod: *std.Build.Module, exe: *std.Build.Step.Compile, os: std.Target.Os.Tag) void {
+    switch (os) {
+        .macos => {
+            mod.link_libc = true;
+            mod.linkSystemLibrary("objc", .{});
+            mod.linkFramework("CoreGraphics", .{});
+            mod.linkFramework("CoreFoundation", .{});
+            mod.linkFramework("Carbon", .{});
+        },
+        .linux => {
+            mod.link_libc = true;
+            inline for (.{
+                "X11",
+                "Xtst",
+                "gtk-3",
+                "gdk-3",
+                "gobject-2.0",
+                "glib-2.0",
+                "ayatana-appindicator3-0.1",
+            }) |lib| mod.linkSystemLibrary(lib, .{});
+        },
+        .windows => {
+            exe.subsystem = .Windows;
+        },
+        else => {},
+    }
+}
