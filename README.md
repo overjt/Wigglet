@@ -64,6 +64,28 @@ Once running, ZigAway appears in your system tray:
 - Use the keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere) to toggle
 - Click "Quit" in the menu to exit the application
 
+## Versioning
+
+ZigAway follows [Semantic Versioning](https://semver.org/) with `v`-prefixed
+Git tags (`v1.2.3`). Every push to `master` and every PR runs CI (tests +
+builds), but a GitHub release is only published when a version tag is pushed:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+How to pick the next number:
+
+- **Patch** (`v1.2.4`): bug fixes, no behavior changes
+- **Minor** (`v1.3.0`): new features, backwards compatible
+- **Major** (`v2.0.0`): breaking changes
+
+The release notes are generated automatically from the commits and PRs since
+the previous tag. Release artifacts carry the version in their names
+(`zigaway-1.2.3-linux-amd64`, `ZigAway-1.2.3-Installer.dmg`, ...), and the
+binary reports it via `zigaway --version`.
+
 ## Building from Source
 
 Requirements: [Zig 0.16.0](https://ziglang.org/download/).

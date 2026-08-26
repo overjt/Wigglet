@@ -6,10 +6,11 @@
 set -e
 
 APP_NAME="ZigAway"
+VERSION="${ZIGAWAY_VERSION:-dev}"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
-DMG_NAME="ZigAway-Installer.dmg"
-DMG_TEMP_NAME="ZigAway-Installer-temp.dmg"
+DMG_NAME="ZigAway-${VERSION}-Installer.dmg"
+DMG_TEMP_NAME="ZigAway-${VERSION}-Installer-temp.dmg"
 VOLUME_NAME="${APP_NAME}"
 DMG_DIR="${BUILD_DIR}/dmg"
 

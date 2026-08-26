@@ -89,6 +89,11 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("{s}", .{config.usage_text});
             return;
         },
+        error.VersionRequested => {
+            const build_options = @import("build_options");
+            std.debug.print("{s} {s}\n", .{ config.app_name, build_options.version });
+            return;
+        },
         error.InvalidArguments => {
             std.debug.print("{s}", .{config.usage_text});
             return error.InvalidArguments;

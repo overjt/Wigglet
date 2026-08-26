@@ -22,6 +22,7 @@ pub const usage_text =
     \\Options:
     \\  --interval <ms>   Scheduler tick interval (default 100)
     \\  --amplitude <px>  Cursor jitter amplitude in pixels (default 5)
+    \\  -v, --version     Show version and exit
     \\  -h, --help        Show this help
     \\
 ;
@@ -31,7 +32,7 @@ pub const Options = struct {
     amplitude_px: i32 = default_max_delta_px,
 };
 
-pub const ParseError = error{ InvalidArguments, HelpRequested };
+pub const ParseError = error{ InvalidArguments, HelpRequested, VersionRequested };
 
 /// Parses `args` (including argv[0], which is skipped). Strings must be
 /// zero-terminated so command-line buffers work unchanged.
@@ -42,6 +43,8 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Options {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             return error.HelpRequested;
+        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--version")) {
+            return error.VersionRequested;
         } else if (std.mem.eql(u8, arg, "--interval")) {
             i += 1;
             if (i >= args.len) return error.InvalidArguments;
@@ -88,4 +91,9 @@ test "parseArgs rejects invalid input" {
 test "parseArgs supports help" {
     try std.testing.expectError(error.HelpRequested, parseArgs(&.{ "zigaway", "--help" }));
     try std.testing.expectError(error.HelpRequested, parseArgs(&.{ "zigaway", "-h" }));
+}
+
+test "parseArgs supports version" {
+    try std.testing.expectError(error.VersionRequested, parseArgs(&.{ "zigaway", "--version" }));
+    try std.testing.expectError(error.VersionRequested, parseArgs(&.{ "zigaway", "-v" }));
 }

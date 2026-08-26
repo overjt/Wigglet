@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - master
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - master
 
 env:
   ZIG_VERSION: "0.16.0"
@@ -14,6 +19,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Determine version
+        run: |
+          VERSION="dev"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
@@ -29,34 +42,43 @@ jobs:
         run: zig build test --summary all
 
       - name: Build for Linux
-        run: zig build -Doptimize=ReleaseSmall -Dtarget=x86_64-linux-gnu -p dist/linux
+        run: zig build -Doptimize=ReleaseSmall -Dversion="$VERSION" -Dtarget=x86_64-linux-gnu -p dist/linux
 
       - name: Build for Windows (cross-compiled, no MinGW needed)
-        run: zig build -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu -p dist/windows
+        run: zig build -Doptimize=ReleaseSmall -Dversion="$VERSION" -Dtarget=x86_64-windows-gnu -p dist/windows
 
       - name: Stage artifacts
         run: |
           mkdir -p stage
-          cp dist/linux/bin/zigaway stage/zigaway-linux-amd64
-          cp dist/windows/bin/zigaway.exe stage/zigaway-windows-amd64.exe
+          cp dist/linux/bin/zigaway "stage/zigaway-$VERSION-linux-amd64"
+          cp dist/windows/bin/zigaway.exe "stage/zigaway-$VERSION-windows-amd64.exe"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zigaway-linux-amd64
-          path: stage/zigaway-linux-amd64
+          name: zigaway-$VERSION-linux-amd64
+          path: stage/zigaway-$VERSION-linux-amd64
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zigaway-windows-amd64.exe
-          path: stage/zigaway-windows-amd64.exe
+          name: zigaway-$VERSION-windows-amd64.exe
+          path: stage/zigaway-$VERSION-windows-amd64.exe
 
   build_macos:
     runs-on: macos-14
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Determine version
+        run: |
+          VERSION="dev"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "ZIGAWAY_VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
@@ -67,10 +89,10 @@ jobs:
         run: zig build test --summary all
 
       - name: Build for macOS (native arm64)
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build -Doptimize=ReleaseSmall -Dversion="$VERSION"
 
       - name: Stage binary
-        run: cp zig-out/bin/zigaway zigaway-darwin-arm64
+        run: cp zig-out/bin/zigaway "zigaway-$VERSION-darwin-arm64"
 
       - name: Create macOS .app bundle
         run: ./build-macos-app.sh
@@ -81,48 +103,54 @@ jobs:
       - name: Upload macOS binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zigaway-darwin-arm64
-          path: zigaway-darwin-arm64
+          name: zigaway-$VERSION-darwin-arm64
+          path: zigaway-$VERSION-darwin-arm64
 
       - name: Upload macOS DMG installer
         uses: actions/upload-artifact@v4
         with:
-          name: ZigAway-Installer.dmg
-          path: build/ZigAway-Installer.dmg
+          name: ZigAway-$VERSION-Installer.dmg
+          path: build/ZigAway-$VERSION-Installer.dmg
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     needs: [build_linux_windows, build_macos]
+    permissions:
+      contents: write
     steps:
+      - name: Determine version
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
       - name: Download Linux artifact
         uses: actions/download-artifact@v4
         with:
-          name: zigaway-linux-amd64
+          name: zigaway-$VERSION-linux-amd64
 
       - name: Download Windows artifact
         uses: actions/download-artifact@v4
         with:
-          name: zigaway-windows-amd64.exe
+          name: zigaway-$VERSION-windows-amd64.exe
 
       - name: Download macOS artifact
         uses: actions/download-artifact@v4
         with:
-          name: zigaway-darwin-arm64
+          name: zigaway-$VERSION-darwin-arm64
 
       - name: Download macOS DMG installer
         uses: actions/download-artifact@v4
         with:
-          name: ZigAway-Installer.dmg
+          name: ZigAway-$VERSION-Installer.dmg
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            zigaway-linux-amd64
-            zigaway-windows-amd64.exe
-            zigaway-darwin-arm64
-            ZigAway-Installer.dmg
-          tag_name: release-${{ github.sha }}
-          body: Automatic build for ${{ github.sha }}
+            zigaway-$VERSION-linux-amd64
+            zigaway-$VERSION-windows-amd64.exe
+            zigaway-$VERSION-darwin-arm64
+            ZigAway-$VERSION-Installer.dmg
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
           draft: false
           prerelease: false
