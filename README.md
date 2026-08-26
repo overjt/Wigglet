@@ -1,8 +1,8 @@
-[![Build and Release](https://github.com/overjt/goaway/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/goaway/actions/workflows/main.yml)
+# ZigAway
 
-# GoAway
+[![Build and Release](https://github.com/overjt/goaway/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/goaway/releases)
 
-GoAway is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements.
+ZigAway is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written in Zig.
 
 ## Features
 
@@ -15,37 +15,57 @@ GoAway is a cross-platform system tray application that prevents screen savers a
 
 ### macOS
 
-Download the **GoAway-Installer.dmg** from the [latest release](https://github.com/overjt/goaway/releases/latest):
+Download the **ZigAway-Installer.dmg** from the [latest release](https://github.com/overjt/goaway/releases/latest):
 
 1. Open the DMG file
-2. Drag the GoAway icon to the Applications folder
-3. Launch GoAway from your Applications folder
+2. Drag the ZigAway icon to the Applications folder
+3. Launch ZigAway from your Applications folder
 4. The app will appear in your system tray
 
 ### Linux
 
-Download the **goaway-linux-amd64** binary from the [latest release](https://github.com/overjt/goaway/releases/latest):
+Download the **zigaway-linux-amd64** binary from the [latest release](https://github.com/overjt/goaway/releases/latest):
 
 ```bash
-chmod +x goaway-linux-amd64
-./goaway-linux-amd64
+chmod +x zigaway-linux-amd64
+./zigaway-linux-amd64
 ```
+
+Requires X11 and GTK3/libayatana-appindicator at runtime (`libx11-6`, `libxtst6`, `libgtk-3-0`, `gir1.2-ayatanaappindicator3-0.1` or equivalents).
 
 ### Windows
 
-Download the **goaway-windows-amd64.exe** from the [latest release](https://github.com/overjt/goaway/releases/latest) and run it.
+Download the **zigaway-windows-amd64.exe** from the [latest release](https://github.com/overjt/goaway/releases/latest) and run it.
 
 ## Usage
 
-Once running, GoAway appears in your system tray:
+Once running, ZigAway appears in your system tray:
 
-- Click the tray icon to enable/disable mouse jiggling
+- Click the tray icon to open the menu, then "Toggle" to enable/disable jiggling
 - Use the keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere) to toggle
 - Click "Quit" in the menu to exit the application
 
 ## Building from Source
 
-See the [Development Guide](.github/copilot-instructions.md) for detailed build instructions.
+Requirements: [Zig 0.16.0](https://ziglang.org/download/).
+
+```bash
+# Core unit tests (headless, runs on any host)
+zig build test
+
+# Native build
+zig build -Doptimize=ReleaseSmall
+
+# Cross-compilation examples
+zig build -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu
+zig build -Doptimize=ReleaseSmall -Dtarget=x86_64-linux-gnu   # needs X11/GTK dev libs when linking
+```
+
+Linux builds additionally need `libx11-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev`.
+
+## Development
+
+See the [Development Guide](.github/copilot-instructions.md) for architecture details.
 
 ## License
 

@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# Script to create a macOS .app bundle for GoAway
+# Script to create a macOS .app bundle for ZigAway
 
 set -e
 
-APP_NAME="GoAway"
+APP_NAME="ZigAway"
 VERSION="1.0.0"
-BINARY_NAME="goaway-darwin-amd64"
+BINARY_NAME="zigaway-darwin-arm64"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
@@ -38,7 +38,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIdentifier</key>
-    <string>com.overjt.goaway</string>
+    <string>com.overjt.zigaway</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -70,25 +70,25 @@ if command -v iconutil &> /dev/null && command -v sips &> /dev/null; then
     mkdir -p "${ICONSET_DIR}"
     
     # Generate different sizes from the PNG
-    sips -z 16 16     icon/iconon.png --out "${ICONSET_DIR}/icon_16x16.png" &> /dev/null || true
-    sips -z 32 32     icon/iconon.png --out "${ICONSET_DIR}/icon_16x16@2x.png" &> /dev/null || true
-    sips -z 32 32     icon/iconon.png --out "${ICONSET_DIR}/icon_32x32.png" &> /dev/null || true
-    sips -z 64 64     icon/iconon.png --out "${ICONSET_DIR}/icon_32x32@2x.png" &> /dev/null || true
-    sips -z 128 128   icon/iconon.png --out "${ICONSET_DIR}/icon_128x128.png" &> /dev/null || true
-    sips -z 256 256   icon/iconon.png --out "${ICONSET_DIR}/icon_128x128@2x.png" &> /dev/null || true
-    sips -z 256 256   icon/iconon.png --out "${ICONSET_DIR}/icon_256x256.png" &> /dev/null || true
-    sips -z 512 512   icon/iconon.png --out "${ICONSET_DIR}/icon_256x256@2x.png" &> /dev/null || true
-    sips -z 512 512   icon/iconon.png --out "${ICONSET_DIR}/icon_512x512.png" &> /dev/null || true
-    cp icon/iconon.png "${ICONSET_DIR}/icon_512x512@2x.png" &> /dev/null || true
+    sips -z 16 16     src/platform/appicon.png --out "${ICONSET_DIR}/icon_16x16.png" &> /dev/null || true
+    sips -z 32 32     src/platform/appicon.png --out "${ICONSET_DIR}/icon_16x16@2x.png" &> /dev/null || true
+    sips -z 32 32     src/platform/appicon.png --out "${ICONSET_DIR}/icon_32x32.png" &> /dev/null || true
+    sips -z 64 64     src/platform/appicon.png --out "${ICONSET_DIR}/icon_32x32@2x.png" &> /dev/null || true
+    sips -z 128 128   src/platform/appicon.png --out "${ICONSET_DIR}/icon_128x128.png" &> /dev/null || true
+    sips -z 256 256   src/platform/appicon.png --out "${ICONSET_DIR}/icon_128x128@2x.png" &> /dev/null || true
+    sips -z 256 256   src/platform/appicon.png --out "${ICONSET_DIR}/icon_256x256.png" &> /dev/null || true
+    sips -z 512 512   src/platform/appicon.png --out "${ICONSET_DIR}/icon_256x256@2x.png" &> /dev/null || true
+    sips -z 512 512   src/platform/appicon.png --out "${ICONSET_DIR}/icon_512x512.png" &> /dev/null || true
+    cp src/platform/appicon.png "${ICONSET_DIR}/icon_512x512@2x.png" &> /dev/null || true
     
     # Create .icns file
-    iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns" || cp icon/iconon.png "${RESOURCES_DIR}/AppIcon.icns"
+    iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns" || cp src/platform/appicon.png "${RESOURCES_DIR}/AppIcon.icns"
     
     # Clean up iconset
     rm -rf "${ICONSET_DIR}"
 else
     # Fallback: just copy the PNG
-    cp icon/iconon.png "${RESOURCES_DIR}/AppIcon.icns"
+    cp src/platform/appicon.png "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
 echo "✅ macOS .app bundle created at ${APP_BUNDLE}"
