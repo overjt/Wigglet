@@ -17,6 +17,10 @@ var jiggler: jiggler_mod.Jiggler = undefined;
 var running = std.atomic.Value(bool).init(true);
 var wired = std.atomic.Value(bool).init(false);
 var ticker_thread: ?std.Thread = null;
+var tick_interval_ms: u64 = config.default_tick_interval_ms;
+/// Io interface captured from main; used by the ticker thread for monotonic
+/// clock reads (thread-safe by design).
+var g_io: std.Io = undefined;
 
 fn sleepMs(ms: u64) void {
     switch (builtin.os.tag) {
@@ -38,9 +42,19 @@ fn sleepMs(ms: u64) void {
     }
 }
 
+/// Deadline-driven loop: ticks fire on fixed multiples of the interval
+/// instead of accumulating the sleep duration as drift.
 fn tickerLoop() void {
+    var next_ms = std.Io.Timestamp.now(g_io, .awake).toMilliseconds();
     while (running.load(.seq_cst)) {
-        sleepMs(config.tick_interval_ms);
+        next_ms += @as(i64, @intCast(tick_interval_ms));
+        const now_ms = std.Io.Timestamp.now(g_io, .awake).toMilliseconds();
+        if (next_ms <= now_ms) {
+            // We fell behind (e.g. system sleep); resynchronize.
+            next_ms = now_ms;
+        } else {
+            sleepMs(@intCast(next_ms - now_ms));
+        }
         if (!running.load(.seq_cst)) break;
         jiggler.tick();
     }
@@ -61,8 +75,27 @@ fn onQuit() void {
     ticker_thread = null;
 }
 
-pub fn main() !void {
-    const gpa = std.heap.smp_allocator;
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+
+    var args_iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
+    defer args_iter.deinit();
+    var args: std.ArrayList([:0]const u8) = .empty;
+    defer args.deinit(gpa);
+    while (args_iter.next()) |arg| try args.append(gpa, arg);
+
+    const opts = config.parseArgs(args.items) catch |err| switch (err) {
+        error.HelpRequested => {
+            std.debug.print("{s}", .{config.usage_text});
+            return;
+        },
+        error.InvalidArguments => {
+            std.debug.print("{s}", .{config.usage_text});
+            return error.InvalidArguments;
+        },
+    };
+    tick_interval_ms = opts.interval_ms;
+    g_io = init.io;
 
     var platform = try platform_mod.Platform.init(.{
         .gpa = gpa,
@@ -71,12 +104,10 @@ pub fn main() !void {
     });
     defer platform.deinit();
 
-    var seed_anchor: u64 = 0;
-    var seed_src: u64 = @intFromPtr(&seed_anchor);
-    seed_src ^= @as(u64, std.Thread.getCurrentId()) << 32;
-    seed_src ^= seed_src >> 17;
-
-    jiggler = jiggler_mod.Jiggler.init(&state, platform.mover, platform.tray, seed_src);
+    var seed_bytes: [8]u8 = undefined;
+    std.Io.random(init.io, &seed_bytes);
+    const seed: u64 = std.mem.readInt(u64, &seed_bytes, .little);
+    jiggler = jiggler_mod.Jiggler.init(&state, platform.mover, platform.tray, seed, opts.amplitude_px);
     ticker_thread = try std.Thread.spawn(.{}, tickerLoop, .{});
     wired.store(true, .seq_cst);
 

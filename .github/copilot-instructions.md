@@ -30,6 +30,8 @@ Icon notes: `src/platform/` also holds `iconon-white.png`/`iconoff-white.png` (w
 
 **Core/platform split**: All decision logic lives in `core/` and is unit-tested headless (`zig build test`) using recording mocks. Platform modules are thin syscall adapters implementing the vtables in `platform/types.zig` plus a `Platform` struct exposing `init`/`run`/`deinit`.
 
+**Jiggler strategy**: anchor + jitter. `MouseMover` exposes `getPos`/`moveTo` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options via CLI: `--interval <ms>`, `--amplitude <px>` (see `core/config.zig`).
+
 **Platform contract** (each `platform/<os>.zig`):
 - `Platform.init(opts)` — creates tray + mouse mover, registers the global hotkey wired to `opts.on_toggle`
 - `Platform.run()` — blocks the main thread in the OS event loop until Quit

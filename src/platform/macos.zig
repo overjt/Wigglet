@@ -13,10 +13,16 @@ const cg_hid_event_tap: u32 = 0;
 const k_event_class_keyboard: u32 = 0x6B657962;
 const k_event_hot_key_pressed: u32 = 5;
 const key_code_j: u32 = 38;
-const hotkey_modifiers: u32 = 768;
+/// Carbon modifier masks: cmdKey | shiftKey => Cmd+Shift+J.
+const cmd_key: u32 = 0x0100;
+const shift_key: u32 = 0x0200;
+const hotkey_modifiers: u32 = cmd_key | shift_key;
 const hotkey_signature: u32 = 0x5A617741;
 const no_err: i32 = 0;
 const event_not_handled: i32 = -9874;
+
+/// NSVariableStatusItemLength: size the menu bar item to its content.
+const ns_variable_status_item_length: f64 = -1.0;
 
 const CGPoint = extern struct { x: f64, y: f64 };
 const EventTypeSpec = extern struct { event_class: u32, event_kind: u32 };
@@ -43,6 +49,13 @@ extern "CoreGraphics" fn CGEventCreateMouseEvent(source: ?*anyopaque, mouse_type
 extern "CoreGraphics" fn CGEventPost(tap: u32, event: ?*anyopaque) void;
 
 extern "CoreFoundation" fn CFRelease(cf: ?*anyopaque) void;
+
+/// libdispatch (in libSystem): used to marshal tray updates to the main
+/// thread, honoring the TrayController contract. `dispatch_get_main_queue`
+/// is a macro in the headers, so the underlying queue global is declared
+/// directly.
+extern var _dispatch_main_q: anyopaque;
+extern fn dispatch_async_f(queue: ?*anyopaque, context: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 
 extern "c" fn dlopen(path: [*:0]const u8, mode: c_int) ?*anyopaque;
 const rtld_now: c_int = 2;
@@ -82,6 +95,10 @@ var g_event_handler: ?*anyopaque = null;
 var mover_ctx_slot: u8 = 0;
 var tray_ctx_slot: u8 = 0;
 
+/// Last requested tray state; read on the main thread after dispatch so
+/// rapid toggles coalesce instead of racing.
+var g_tray_enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
 pub const InitOptions = struct {
     gpa: std.mem.Allocator,
     on_toggle: types.HotkeyCallback,
@@ -117,7 +134,7 @@ pub const Platform = struct {
 
         return .{
             .gpa = opts.gpa,
-            .mover = .{ .ctx = @ptrCast(&mover_ctx_slot), .moveByFn = movePointerBy },
+            .mover = .{ .ctx = @ptrCast(&mover_ctx_slot), .getPosFn = getPointerPos, .moveToFn = movePointerTo },
             .tray = .{ .ctx = @ptrCast(&tray_ctx_slot), .setEnabledFn = traySetEnabled },
         };
     }
@@ -168,7 +185,7 @@ fn installTray() !void {
 
     const status_bar_cls = objc_getClass("NSStatusBar") orelse return error.CocoaUnavailable;
     const status_bar = sendId(status_bar_cls, sel_registerName("systemStatusBar")) orelse return error.CocoaUnavailable;
-    const item = sendF64(status_bar, sel_registerName("statusItemWithLength:"), -1.0) orelse return error.CocoaUnavailable;
+    const item = sendF64(status_bar, sel_registerName("statusItemWithLength:"), ns_variable_status_item_length) orelse return error.CocoaUnavailable;
     g_status_item = item;
 
     const button = sendId(item, sel_registerName("button")) orelse return error.CocoaUnavailable;
@@ -235,6 +252,7 @@ fn loadPngImage(png: []const u8) ?*anyopaque {
     const data_cls = objc_getClass("NSData") orelse return null;
     const data_raw = sendId(data_cls, sel_registerName("alloc")) orelse return null;
     const data = sendBytesLen(data_raw, sel_registerName("initWithBytes:length:"), png.ptr, png.len) orelse return null;
+    defer CFRelease(data);
     const image_cls = objc_getClass("NSImage") orelse return null;
     const image_raw = sendId(image_cls, sel_registerName("alloc")) orelse return null;
     const image = sendObj(image_raw, sel_registerName("initWithData:"), data) orelse return null;
@@ -262,6 +280,16 @@ fn carbonHotkeyEventHandler(_: ?*anyopaque, event: ?*anyopaque, _: ?*anyopaque) 
 }
 
 fn traySetEnabled(_: *anyopaque, enabled: bool) void {
+    g_tray_enabled.store(enabled, .seq_cst);
+    dispatch_async_f(@ptrCast(&_dispatch_main_q), null, applyTrayEnabledIdle);
+}
+
+fn applyTrayEnabledIdle(_: ?*anyopaque) callconv(.c) void {
+    applyTrayEnabled(g_tray_enabled.load(.seq_cst));
+}
+
+/// Must run on the main/AppKit thread.
+fn applyTrayEnabled(enabled: bool) void {
     const button = g_tray_button orelse return;
     if (enabled) {
         if (g_icon_on) |img| sendObjVoid(button, sel_registerName("setImage:"), img);
@@ -272,13 +300,26 @@ fn traySetEnabled(_: *anyopaque, enabled: bool) void {
     }
 }
 
-fn movePointerBy(_: *anyopaque, delta: types.Point) void {
-    const probe = CGEventCreate(null) orelse return;
+fn cgPointToPoint(p: CGPoint) types.Point {
+    const lo = @as(f64, @floatFromInt(std.math.minInt(i32)));
+    const hi = @as(f64, @floatFromInt(std.math.maxInt(i32)));
+    return .{
+        .x = @intFromFloat(std.math.clamp(@round(p.x), lo, hi)),
+        .y = @intFromFloat(std.math.clamp(@round(p.y), lo, hi)),
+    };
+}
+
+fn getPointerPos(_: *anyopaque) types.Point {
+    const probe = CGEventCreate(null) orelse return .{ .x = 0, .y = 0 };
     const current = CGEventGetLocation(probe);
     CFRelease(probe);
+    return cgPointToPoint(current);
+}
+
+fn movePointerTo(_: *anyopaque, target: types.Point) void {
     const position = CGPoint{
-        .x = current.x + @as(f64, @floatFromInt(delta.x)),
-        .y = current.y + @as(f64, @floatFromInt(delta.y)),
+        .x = @floatFromInt(target.x),
+        .y = @floatFromInt(target.y),
     };
     const event = CGEventCreateMouseEvent(null, cg_event_mouse_moved, position, 0) orelse return;
     CGEventPost(cg_hid_event_tap, event);

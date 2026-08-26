@@ -5,6 +5,9 @@ const types = @import("../platform/types.zig");
 
 pub const RecordingMouse = struct {
     moves: std.ArrayList(types.Point) = .empty,
+    /// Simulated pointer position. `moveTo` updates it; tests can set it to
+    /// emulate the user moving the mouse externally.
+    pos: types.Point = .{ .x = 0, .y = 0 },
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator) RecordingMouse {
@@ -15,13 +18,19 @@ pub const RecordingMouse = struct {
         self.moves.deinit(self.allocator);
     }
 
-    fn moveBy(ctx: *anyopaque, delta: types.Point) void {
+    fn getPos(ctx: *anyopaque) types.Point {
         const self: *RecordingMouse = @ptrCast(@alignCast(ctx));
-        self.moves.append(self.allocator, delta) catch unreachable;
+        return self.pos;
+    }
+
+    fn moveTo(ctx: *anyopaque, target: types.Point) void {
+        const self: *RecordingMouse = @ptrCast(@alignCast(ctx));
+        self.moves.append(self.allocator, target) catch unreachable;
+        self.pos = target;
     }
 
     pub fn mover(self: *RecordingMouse) types.MouseMover {
-        return .{ .ctx = self, .moveByFn = moveBy };
+        return .{ .ctx = self, .getPosFn = getPos, .moveToFn = moveTo };
     }
 };
 

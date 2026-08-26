@@ -17,11 +17,16 @@ pub const AppState = struct {
         _ = self.enabled.swap(value, .seq_cst);
     }
 
-    /// Atomically flips the flag and returns the new state.
+    /// Atomically flips the flag and returns the new state. Implemented as a
+    /// CAS loop so concurrent toggles (hotkey thread + menu thread) can never
+    /// be lost.
     pub fn toggle(self: *AppState) bool {
-        const new_value = !self.enabled.load(.seq_cst);
-        _ = self.enabled.swap(new_value, .seq_cst);
-        return new_value;
+        while (true) {
+            const current = self.enabled.load(.seq_cst);
+            if (self.enabled.cmpxchgWeak(current, !current, .seq_cst, .seq_cst) == null) {
+                return !current;
+            }
+        }
     }
 };
 
@@ -45,5 +50,20 @@ test "setEnabled forces explicit state" {
     s.setEnabled(true);
     try std.testing.expect(s.isEnabled());
     s.setEnabled(false);
+    try std.testing.expect(!s.isEnabled());
+}
+
+test "concurrent toggles are never lost" {
+    const Worker = struct {
+        fn run(st: *AppState) void {
+            for (0..10_000) |_| _ = st.toggle();
+        }
+    };
+    var s = AppState.initDisabled();
+    var t1 = try std.Thread.spawn(.{}, Worker.run, .{&s});
+    var t2 = try std.Thread.spawn(.{}, Worker.run, .{&s});
+    t1.join();
+    t2.join();
+    // 20_000 toggles from disabled: even count must land on disabled.
     try std.testing.expect(!s.isEnabled());
 }

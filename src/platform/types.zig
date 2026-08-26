@@ -10,14 +10,21 @@ pub const Point = struct {
     y: i32,
 };
 
-/// Moves the pointer by a relative offset. Implementations must be safe to
-/// call from any thread.
+/// Inspects and moves the pointer. Implementations must be safe to call from
+/// any thread. `moveTo` takes an absolute position in virtual-screen
+/// coordinates, which lets the core keep the cursor near an anchor point
+/// instead of performing an unbounded random walk.
 pub const MouseMover = struct {
     ctx: *anyopaque,
-    moveByFn: *const fn (ctx: *anyopaque, delta: Point) void,
+    getPosFn: *const fn (ctx: *anyopaque) Point,
+    moveToFn: *const fn (ctx: *anyopaque, target: Point) void,
 
-    pub fn moveBy(self: MouseMover, delta: Point) void {
-        self.moveByFn(self.ctx, delta);
+    pub fn getPos(self: MouseMover) Point {
+        return self.getPosFn(self.ctx);
+    }
+
+    pub fn moveTo(self: MouseMover, target: Point) void {
+        self.moveToFn(self.ctx, target);
     }
 };
 
