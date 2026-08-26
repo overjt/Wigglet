@@ -1,6 +1,6 @@
 # ZigAway
 
-[![Build and Release](https://github.com/overjt/goaway/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/goaway/releases)
+[![Build and Release](https://github.com/overjt/ZigAway/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/ZigAway/releases)
 
 ZigAway is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written in Zig.
 
@@ -15,7 +15,7 @@ ZigAway is a cross-platform system tray application that prevents screen savers 
 
 ### macOS
 
-Download the **ZigAway-Installer.dmg** from the [latest release](https://github.com/overjt/goaway/releases/latest):
+Download the **ZigAway-Installer.dmg** from the [latest release](https://github.com/overjt/ZigAway/releases/latest):
 
 1. Open the DMG file
 2. Drag the ZigAway icon to the Applications folder
@@ -43,7 +43,7 @@ if the toggle stops working.
 
 ### Linux
 
-Download the **zigaway-linux-amd64** binary from the [latest release](https://github.com/overjt/goaway/releases/latest):
+Download the **zigaway-linux-amd64** binary from the [latest release](https://github.com/overjt/ZigAway/releases/latest):
 
 ```bash
 chmod +x zigaway-linux-amd64
@@ -54,7 +54,7 @@ Requires X11 and GTK3/libayatana-appindicator at runtime (`libx11-6`, `libxtst6`
 
 ### Windows
 
-Download the **zigaway-windows-amd64.exe** from the [latest release](https://github.com/overjt/goaway/releases/latest) and run it.
+Download the **zigaway-windows-amd64.exe** from the [latest release](https://github.com/overjt/ZigAway/releases/latest) and run it.
 
 ## Usage
 
