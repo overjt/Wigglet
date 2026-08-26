@@ -27,9 +27,22 @@ pub const Jitter = struct {
         return rand.intRangeAtMost(i32, -self.range, self.range);
     }
 
+    /// Same as `next` but with a caller-supplied range, so callers that
+    /// adjust the amplitude at runtime (atomically) don't need to mutate
+    /// `range` concurrently.
+    pub fn nextWithRange(self: *Jitter, range: i32) i32 {
+        if (range <= 0) return 0;
+        const rand = self.prng.random();
+        return rand.intRangeAtMost(i32, -range, range);
+    }
+
     /// Independent random offsets for both axes.
     pub fn nextOffset(self: *Jitter) types.Point {
         return .{ .x = self.next(), .y = self.next() };
+    }
+
+    pub fn nextOffsetWithRange(self: *Jitter, range: i32) types.Point {
+        return .{ .x = self.nextWithRange(range), .y = self.nextWithRange(range) };
     }
 };
 

@@ -9,6 +9,8 @@ ZigAway is a cross-platform system tray application that prevents screen savers 
 - 🖱️ Prevents screen lock by simulating imperceptible mouse movements
 - 🎯 System tray integration for easy access
 - ⌨️ Global keyboard shortcut toggle (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere)
+- ⚙️ Settings window (interval, amplitude, updates, autostart) with live apply
+- 🔔 Update checks against GitHub Releases, fully disableable
 - 🔄 Cross-platform support (Linux, macOS, Windows)
 
 ## Installation
@@ -62,7 +64,48 @@ Once running, ZigAway appears in your system tray:
 
 - Click the tray icon to open the menu, then "Toggle" to enable/disable jiggling
 - Use the keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere) to toggle
+- "Settings..." opens the settings window (see below)
+- "Check for Updates..." queries GitHub Releases immediately; if a newer
+  version exists, a "New version vX.Y.Z" row appears at the top of the menu
+  and opens the download page when clicked
 - Click "Quit" in the menu to exit the application
+
+## Settings
+
+The settings window (tray menu → "Settings...") tweaks everything at runtime —
+changes apply immediately and persist to a JSON file:
+
+| Setting | Meaning |
+| --- | --- |
+| Tick interval | How often the jiggler moves the cursor (50–1000 ms) |
+| Jitter amplitude | Maximum pixel offset per move (1–50 px) |
+| Check for updates automatically | Enables/disables all automatic update checks |
+| Check every | Hours between automatic checks (6/12/24/48) |
+| Check Now | Immediate manual check (works even when automatic checks are off) |
+| Start at login | OS login item (SMAppService / registry Run key / `~/.config/autostart`) |
+| Start enabled | Whether jiggling is active right after launch |
+
+Settings file locations:
+
+- macOS: `~/Library/Application Support/ZigAway/settings.json`
+- Linux: `$XDG_CONFIG_HOME/zigaway/settings.json` (or `~/.config/zigaway/`)
+- Windows: `%APPDATA%\ZigAway\settings.json`
+
+The `--interval` and `--amplitude` CLI flags still work and override the file
+for that single run. A missing or corrupt settings file falls back to
+defaults, so a bad hand-edit can never break startup.
+
+### Update checks
+
+ZigAway checks `https://api.github.com/repos/overjt/ZigAway/releases/latest`
+once at startup (after a short delay) and then periodically, comparing the
+latest release tag against the running version. Nothing is ever downloaded
+or installed automatically — a newer release only surfaces a menu row that
+opens the releases page in your browser.
+
+To disable all automatic checks, untick "Check for updates automatically" in
+the settings window (or set `"check_updates": false` in the settings file).
+"Check for Updates..." in the tray menu always works as a manual override.
 
 ## Versioning
 

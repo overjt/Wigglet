@@ -1,5 +1,7 @@
 const std = @import("std");
 const types = @import("types.zig");
+const config = @import("../core/config.zig");
+const windows_settings = @import("windows_settings.zig");
 
 const app_class_name = "ZigAwayTray";
 const menu_toggle_label = "Toggle";
@@ -28,11 +30,20 @@ const WM_LBUTTONUP = 0x0202;
 const WM_RBUTTONUP = 0x0205;
 const WM_APP = 0x8000;
 const WM_HOTKEY = 0x0312;
+const WM_HSCROLL = 0x0114;
+const WM_CTLCOLORSTATIC = 0x0138;
+const WM_CLOSE = 0x0010;
+const WM_COMMAND = 0x0111;
 
 const tray_callback_msg: UINT = WM_APP + 1;
+/// Posted from any thread to apply the pending tray-menu notice text.
+const apply_notice_msg: UINT = WM_APP + 2;
 const hotkey_id: i32 = 1;
 const menu_toggle_id: i32 = 1;
 const menu_quit_id: i32 = 2;
+const menu_notice_id: i32 = 3;
+const menu_check_id: i32 = 4;
+const menu_settings_id: i32 = 5;
 const tray_icon_id: UINT = 1;
 
 const NIM_ADD: DWORD = 0;
@@ -44,6 +55,12 @@ const NIF_ICON: UINT = 0x2;
 const NIF_TIP: UINT = 0x4;
 
 const MF_STRING: UINT = 0x0;
+const MF_SEPARATOR: UINT = 0x800;
+const MF_BYCOMMAND: UINT = 0x0;
+const MF_BYPOSITION: UINT = 0x400;
+
+const MIIM_ID: UINT = 0x1;
+const MIIM_STRING: UINT = 0x40;
 
 const TPM_RIGHTBUTTON: UINT = 0x2;
 const TPM_RETURNCMD: UINT = 0x100;
@@ -120,6 +137,21 @@ const MSG = extern struct {
     lPrivate: DWORD,
 };
 
+const MENUITEMINFOW = extern struct {
+    cbSize: UINT,
+    fMask: UINT,
+    fType: UINT,
+    fState: UINT,
+    wID: UINT,
+    hSubMenu: HMENU,
+    hbmpChecked: ?*anyopaque,
+    hbmpUnchecked: ?*anyopaque,
+    dwItemData: usize,
+    dwTypeData: LPWSTR,
+    cch: UINT,
+    hbmpItem: ?*anyopaque,
+};
+
 extern "kernel32" fn GetModuleHandleW(lpModuleName: ?LPCWSTR) callconv(.c) HINSTANCE;
 
 extern "user32" fn RegisterClassW(lpWndClass: *const WNDCLASSW) callconv(.c) WORD;
@@ -172,6 +204,10 @@ extern "user32" fn TrackPopupMenu(
 extern "user32" fn CreatePopupMenu() callconv(.c) HMENU;
 extern "user32" fn AppendMenuW(hMenu: HMENU, uFlags: UINT, uIDNewItem: usize, lpNewItem: ?LPCWSTR) callconv(.c) BOOL;
 extern "user32" fn DestroyMenu(hMenu: HMENU) callconv(.c) BOOL;
+extern "user32" fn InsertMenuItemW(hMenu: HMENU, uItem: UINT, fByPosition: BOOL, lpmii: *const MENUITEMINFOW) callconv(.c) BOOL;
+extern "user32" fn RemoveMenu(hMenu: HMENU, uPosition: UINT, uFlags: UINT) callconv(.c) BOOL;
+
+extern "shell32" fn ShellExecuteW(hwnd: HWND, lpVerb: ?LPCWSTR, lpFile: LPCWSTR, lpParameters: ?LPCWSTR, lpDirectory: ?LPCWSTR, nShow: c_int) callconv(.c) isize;
 
 extern "shell32" fn Shell_NotifyIconW(dwMessage: DWORD, lpData: *NOTIFYICONDATAW) callconv(.c) BOOL;
 
@@ -190,8 +226,36 @@ fn pngToIcon(comptime png: []const u8) HICON {
 const class_name_w = std.unicode.utf8ToUtf16LeStringLiteral(app_class_name);
 const toggle_label_w = std.unicode.utf8ToUtf16LeStringLiteral(menu_toggle_label);
 const quit_label_w = std.unicode.utf8ToUtf16LeStringLiteral(menu_quit_label);
+const check_label_w = std.unicode.utf8ToUtf16LeStringLiteral(config.menu_check_updates_label);
+const settings_label_w = std.unicode.utf8ToUtf16LeStringLiteral(config.menu_settings_label);
+const open_verb_w = std.unicode.utf8ToUtf16LeStringLiteral("open");
 const tip_enabled_w = std.unicode.utf8ToUtf16LeStringLiteral(tooltip_enabled);
 const tip_disabled_w = std.unicode.utf8ToUtf16LeStringLiteral(tooltip_disabled);
+
+/// Notice text staged by `noticeSetImpl` (any thread) and consumed by
+/// `applyNotice` on the message-loop thread.
+var g_notice_w: [128]u16 = undefined;
+var g_notice_w_len: usize = 0;
+
+/// Decodes UTF-8 into `dest` (NUL-terminated); returns the length written.
+fn utf8ToUtf16Buf(dest: []u16, text: []const u8) usize {
+    var n: usize = 0;
+    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (n + 2 >= dest.len) break;
+        if (cp < 0x10000) {
+            dest[n] = @intCast(cp);
+            n += 1;
+        } else {
+            const v = cp - 0x10000;
+            dest[n] = @intCast(0xD800 + (v >> 10));
+            dest[n + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            n += 2;
+        }
+    }
+    dest[n] = 0;
+    return n;
+}
 
 var g_self: ?*Instance = null;
 
@@ -205,18 +269,27 @@ const Instance = struct {
     enabled: bool,
     on_toggle: types.HotkeyCallback,
     on_quit: *const fn () void,
+    on_settings: *const fn () void,
+    on_check_updates: *const fn () void,
+    on_open_releases: *const fn () void,
+    settings_host: types.SettingsHost,
 };
 
 pub const InitOptions = struct {
     gpa: std.mem.Allocator,
     on_toggle: types.HotkeyCallback,
     on_quit: *const fn () void,
+    on_settings: *const fn () void,
+    on_check_updates: *const fn () void,
+    on_open_releases: *const fn () void,
+    settings_host: types.SettingsHost,
 };
 
 pub const Platform = struct {
     gpa: std.mem.Allocator,
     mover: types.MouseMover,
     tray: types.TrayController,
+    notice: types.MenuNotice,
     inst: *Instance,
 
     pub fn init(opts: InitOptions) !Platform {
@@ -241,6 +314,10 @@ pub const Platform = struct {
             .enabled = false,
             .on_toggle = opts.on_toggle,
             .on_quit = opts.on_quit,
+            .on_settings = opts.on_settings,
+            .on_check_updates = opts.on_check_updates,
+            .on_open_releases = opts.on_open_releases,
+            .settings_host = opts.settings_host,
         };
         g_self = inst;
         errdefer if (g_self == inst) {
@@ -256,6 +333,10 @@ pub const Platform = struct {
         if (inst.menu == null) return error.CreatePopupMenuFailed;
         errdefer _ = DestroyMenu(inst.menu);
         if (AppendMenuW(inst.menu, MF_STRING, @intCast(menu_toggle_id), toggle_label_w) == 0) return error.AppendMenuFailed;
+        if (AppendMenuW(inst.menu, MF_SEPARATOR, 0, null) == 0) return error.AppendMenuFailed;
+        if (AppendMenuW(inst.menu, MF_STRING, @intCast(menu_check_id), check_label_w) == 0) return error.AppendMenuFailed;
+        if (AppendMenuW(inst.menu, MF_STRING, @intCast(menu_settings_id), settings_label_w) == 0) return error.AppendMenuFailed;
+        if (AppendMenuW(inst.menu, MF_SEPARATOR, 0, null) == 0) return error.AppendMenuFailed;
         if (AppendMenuW(inst.menu, MF_STRING, @intCast(menu_quit_id), quit_label_w) == 0) return error.AppendMenuFailed;
 
         inst.hwnd = CreateWindowExW(WS_OVERLAPPED, class_name_w, class_name_w, WS_OVERLAPPED, 0, 0, 0, 0, null, null, hinstance, null);
@@ -279,6 +360,7 @@ pub const Platform = struct {
             .gpa = opts.gpa,
             .mover = .{ .ctx = inst, .getPosFn = getPosImpl, .moveToFn = moveToImpl },
             .tray = .{ .ctx = inst, .setEnabledFn = setEnabledImpl },
+            .notice = .{ .ctx = inst, .setNoticeFn = noticeSetImpl },
             .inst = inst,
         };
     }
@@ -327,14 +409,85 @@ fn wndProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) L
                     } else if (cmd == menu_quit_id) {
                         inst.on_quit();
                         _ = DestroyWindow(hwnd);
+                    } else if (cmd == menu_check_id) {
+                        inst.on_check_updates();
+                    } else if (cmd == menu_settings_id) {
+                        inst.on_settings();
+                    } else if (cmd == menu_notice_id) {
+                        inst.on_open_releases();
                     }
                 }
             }
+        },
+        apply_notice_msg => {
+            if (g_self) |inst| applyNotice(inst);
         },
         WM_DESTROY => PostQuitMessage(0),
         else => return DefWindowProcW(hwnd, msg, wParam, lParam),
     }
     return 0;
+}
+
+/// Shows or hides the notice row at the top of the tray menu. Runs on the
+/// message-loop thread via `apply_notice_msg`.
+fn applyNotice(inst: *Instance) void {
+    _ = RemoveMenu(inst.menu, @intCast(menu_notice_id), MF_BYCOMMAND);
+    // The separator directly under a shown notice is always at position 0
+    // once the notice item itself has been removed.
+    _ = RemoveMenu(inst.menu, 0, MF_BYPOSITION);
+    if (g_notice_w_len == 0) return;
+
+    var mii = std.mem.zeroes(MENUITEMINFOW);
+    mii.cbSize = @sizeOf(MENUITEMINFOW);
+    mii.fMask = MIIM_ID | MIIM_STRING;
+    mii.wID = @intCast(menu_notice_id);
+    mii.dwTypeData = g_notice_w[0..g_notice_w_len :0].ptr;
+    mii.cch = @intCast(g_notice_w_len);
+    _ = InsertMenuItemW(inst.menu, 0, 1, &mii);
+    _ = AppendMenuNT(inst.menu, 1);
+}
+
+/// Inserts a separator at `position`; AppendMenuW cannot target positions.
+fn AppendMenuNT(menu: HMENU, position: UINT) BOOL {
+    var sep = std.mem.zeroes(MENUITEMINFOW);
+    sep.cbSize = @sizeOf(MENUITEMINFOW);
+    sep.fMask = 0x10; // MIIM_TYPE
+    sep.fType = MF_SEPARATOR;
+    return InsertMenuItemW(menu, position, 1, &sep);
+}
+
+/// Stages the notice text (any thread) and pokes the message loop.
+fn noticeSetImpl(ctx: *anyopaque, text: ?[]const u8) void {
+    const inst: *Instance = @ptrCast(@alignCast(ctx));
+    if (text) |t| {
+        g_notice_w_len = utf8ToUtf16Buf(&g_notice_w, t);
+    } else {
+        g_notice_w_len = 0;
+    }
+    _ = PostMessageW(inst.hwnd, apply_notice_msg, 0, 0);
+}
+
+/// Creates (once) and shows the settings window. Called on the
+/// message-loop thread from the tray menu handler.
+pub fn showSettings() void {
+    const inst = g_self orelse return;
+    windows_settings.show(inst.hinstance, inst.hwnd, &inst.settings_host);
+}
+
+/// Status line in the settings window. Safe from any thread.
+pub fn setUpdateStatus(text: ?[]const u8) void {
+    windows_settings.setStatus(text);
+}
+
+/// Opens the releases page in the default browser.
+pub fn openReleasesPage(io: std.Io) void {
+    _ = io;
+    var url_w: [256]u16 = undefined;
+    const updater = @import("../core/updater.zig");
+    var url_buf: [256]u8 = undefined;
+    const url = std.fmt.bufPrint(&url_buf, "{s}", .{updater.releases_page_url}) catch return;
+    const n = utf8ToUtf16Buf(&url_w, url);
+    _ = ShellExecuteW(null, open_verb_w.ptr, url_w[0..n :0].ptr, null, null, 5); // SW_SHOWNORMAL
 }
 
 fn getPosImpl(ctx: *anyopaque) types.Point {

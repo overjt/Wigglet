@@ -8,18 +8,23 @@ ZigAway is a cross-platform system tray application that prevents screen savers 
 
 ```
 src/
-├── main.zig              # Entry point: wiring, ticker thread, quit handling
+├── main.zig              # Entry point: wiring, ticker + update threads, settings host
 ├── core_tests.zig        # Test aggregator for the pure-core suite
 ├── core/
 │   ├── config.zig        # Intervals, deltas, UI strings
+│   ├── settings.zig      # Persistent settings: JSON round-trip, per-OS config dir
+│   ├── updater.zig       # GitHub Releases check: semver compare, JSON parse, HTTPS fetch
 │   ├── jitter.zig        # Seeded random ±N px offset generator
 │   ├── app_state.zig     # Thread-safe enabled flag (atomic)
-│   └── jiggler.zig       # Decision logic: tick + toggle-with-tray-sync
+│   └── jiggler.zig       # Decision logic: tick + toggle-with-tray-sync, live amplitude
 ├── platform/
-│   ├── types.zig         # MouseMover / TrayController / HotkeyCallback vtables
+│   ├── types.zig         # MouseMover / TrayController / MenuNotice / SettingsHost vtables
 │   ├── macos.zig         # ObjC runtime tray, Carbon hotkey, CGEvent mouse
+│   ├── macos_settings.zig# NSWindow settings UI via ObjC runtime, SMAppService autostart
 │   ├── windows.zig       # Win32 tray, RegisterHotKey, SendInput
-│   └── linux.zig         # X11/XTest mouse+hotkey, libayatana-appindicator tray
+│   ├── windows_settings.zig # Dark Win32 settings UI, HKCU Run autostart
+│   ├── linux.zig         # X11/XTest mouse+hotkey, libayatana-appindicator tray
+│   └── linux_settings.zig# GTK3 settings window, autostart .desktop
 └── tests/
     └── mocks.zig         # Recording mocks used by unit tests
 src/platform/iconon.png   # Menu bar template image (enabled): black mouse glyph, 36x36
@@ -30,7 +35,9 @@ Icon notes: `src/platform/` also holds `iconon-white.png`/`iconoff-white.png` (w
 
 **Core/platform split**: All decision logic lives in `core/` and is unit-tested headless (`zig build test`) using recording mocks. Platform modules are thin syscall adapters implementing the vtables in `platform/types.zig` plus a `Platform` struct exposing `init`/`run`/`deinit`.
 
-**Jiggler strategy**: anchor + jitter. `MouseMover` exposes `getPos`/`moveTo` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options via CLI: `--interval <ms>`, `--amplitude <px>` (see `core/config.zig`).
+**Jiggler strategy**: anchor + jitter. `MouseMover` exposes `getPos`/`moveTo` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options: persisted `settings.json` (see `core/settings.zig`), overridable per-run via CLI `--interval <ms>`, `--amplitude <px>`; the settings window applies changes live through atomics (interval) and `Jiggler.setAmplitude`.
+
+**Update checks**: `core/updater.zig` fetches the GitHub "latest release" API over HTTPS (`std.http.Client` + system root certs) on a background thread started in `main.zig` (startup delay, then every `check_interval_hours`; manual "Check for Updates..." pokes the same thread). A newer tag surfaces as a hidden-by-default tray menu row (`MenuNotice` vtable) that opens the releases page; nothing is ever downloaded or installed automatically. Users can disable automatic checks from the settings window (`check_updates` in settings.json; manual checks always work).
 
 **Platform contract** (each `platform/<os>.zig`):
 - `Platform.init(opts)` — creates tray + mouse mover, registers the global hotkey wired to `opts.on_toggle`

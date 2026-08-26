@@ -15,6 +15,27 @@ pub const tooltip_enabled = "Enabled";
 pub const tooltip_disabled = "Disabled";
 pub const menu_toggle_label = "Toggle";
 pub const menu_quit_label = "Quit";
+pub const menu_check_updates_label = "Check for Updates...";
+pub const menu_settings_label = "Settings...";
+pub const notice_up_to_date = "Up to date";
+pub const notice_check_failed = "Update check failed";
+pub const settings_window_title = "ZigAway Settings";
+pub const settings_group_jiggler = "Jiggler";
+pub const settings_group_updates = "Updates";
+pub const settings_group_general = "General";
+pub const settings_interval_label = "Tick interval";
+pub const settings_amplitude_label = "Jitter amplitude";
+pub const settings_check_updates_label = "Check for updates automatically";
+pub const settings_check_interval_label = "Check every";
+pub const settings_check_now_label = "Check Now";
+pub const settings_autostart_label = "Start at login";
+pub const settings_start_enabled_label = "Start enabled";
+pub const settings_autostart_unavailable = "Start at login (requires an app bundle)";
+
+/// "New version v1.2.3" for the tray notice row.
+pub fn newVersionNotice(buf: []u8, release_tag: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "New version {s}", .{release_tag}) catch "New version available";
+}
 
 pub const usage_text =
     \\Usage: zigaway [options]
@@ -30,6 +51,10 @@ pub const usage_text =
 pub const Options = struct {
     interval_ms: u64 = default_tick_interval_ms,
     amplitude_px: i32 = default_max_delta_px,
+    /// True when the value came from an explicit CLI flag; file-loaded
+    /// settings must not clobber explicit flags.
+    interval_explicit: bool = false,
+    amplitude_explicit: bool = false,
 };
 
 pub const ParseError = error{ InvalidArguments, HelpRequested, VersionRequested };
@@ -50,11 +75,13 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Options {
             if (i >= args.len) return error.InvalidArguments;
             opts.interval_ms = std.fmt.parseInt(u64, args[i], 10) catch return error.InvalidArguments;
             if (opts.interval_ms == 0) return error.InvalidArguments;
+            opts.interval_explicit = true;
         } else if (std.mem.eql(u8, arg, "--amplitude")) {
             i += 1;
             if (i >= args.len) return error.InvalidArguments;
             opts.amplitude_px = std.fmt.parseInt(i32, args[i], 10) catch return error.InvalidArguments;
             if (opts.amplitude_px < 0) return error.InvalidArguments;
+            opts.amplitude_explicit = true;
         } else {
             return error.InvalidArguments;
         }
