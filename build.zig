@@ -14,11 +14,17 @@ pub fn build(b: *std.Build) void {
     const run_unit_tests = b.addRunArtifact(unit_tests);
     test_step.dependOn(&run_unit_tests.step);
 
+    const version = b.option([]const u8, "version", "Application version string (injected at build time)") orelse "dev";
+
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", version);
+
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
     });
+    exe_mod.addOptions("build_options", build_options);
     const exe = b.addExecutable(.{ .name = "zigaway", .root_module = exe_mod });
     configureForOs(b, exe_mod, exe, target.result);
 
