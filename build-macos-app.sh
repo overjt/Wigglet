@@ -6,7 +6,7 @@ set -e
 
 APP_NAME="ZigAway"
 VERSION="${ZIGAWAY_VERSION:-dev}"
-BINARY_NAME="zigaway-darwin-arm64"
+BINARY_NAME="zigaway-${VERSION}-darwin-arm64"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
