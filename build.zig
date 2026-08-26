@@ -40,6 +40,7 @@ fn configureForOs(b: *std.Build, mod: *std.Build.Module, exe: *std.Build.Step.Co
             mod.linkFramework("CoreFoundation", .{});
             mod.linkFramework("Carbon", .{});
             mod.linkFramework("ApplicationServices", .{});
+            mod.linkFramework("ServiceManagement", .{});
         },
         .linux => {
             mod.link_libc = true;
@@ -57,6 +58,9 @@ fn configureForOs(b: *std.Build, mod: *std.Build.Module, exe: *std.Build.Step.Co
         },
         .windows => {
             exe.subsystem = .Windows;
+            inline for (.{ "advapi32", "comctl32", "dwmapi", "uxtheme" }) |lib| {
+                mod.linkSystemLibrary(lib, .{});
+            }
         },
         else => {},
     }

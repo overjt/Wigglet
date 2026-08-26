@@ -6,4 +6,6 @@ comptime {
     _ = @import("core/jitter.zig");
     _ = @import("core/app_state.zig");
     _ = @import("core/jiggler.zig");
+    _ = @import("core/settings.zig");
+    _ = @import("core/updater.zig");
 }

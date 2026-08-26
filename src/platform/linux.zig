@@ -1,16 +1,25 @@
 const std = @import("std");
 const types = @import("types.zig");
+const config = @import("../core/config.zig");
+const updater = @import("../core/updater.zig");
+const linux_settings = @import("linux_settings.zig");
 
 const app_name = "ZigAway";
 const tooltip_enabled = "Enabled";
 const tooltip_disabled = "Disabled";
 const menu_toggle_label = "Toggle";
 const menu_quit_label = "Quit";
+const menu_check_updates_label = config.menu_check_updates_label;
+const menu_settings_label = config.menu_settings_label;
 
 pub const InitOptions = struct {
     gpa: std.mem.Allocator,
     on_toggle: types.HotkeyCallback,
     on_quit: *const fn () void,
+    on_settings: *const fn () void,
+    on_check_updates: *const fn () void,
+    on_open_releases: *const fn () void,
+    settings_host: types.SettingsHost,
 };
 
 pub const Display = opaque {};
@@ -19,9 +28,15 @@ const Impl = struct {
     gpa: std.mem.Allocator,
     on_toggle: types.HotkeyCallback,
     on_quit: *const fn () void,
+    on_settings: *const fn () void,
+    on_check_updates: *const fn () void,
+    on_open_releases: *const fn () void,
+    settings_host: types.SettingsHost,
     mouse_display: ?*Display,
     hotkey_display: ?*Display,
     indicator: ?*anyopaque,
+    /// Update-notice row; hidden until a newer release is detected.
+    notice_item: ?*anyopaque,
     /// Signals the hotkey thread to exit; joined in `deinit` so the display
     /// and this struct are never freed while the thread still uses them.
     hotkey_running: std.atomic.Value(bool),
@@ -31,6 +46,11 @@ const Impl = struct {
     icon_on_path: [:0]const u8 = "",
     icon_off_path: [:0]const u8 = "",
 };
+
+/// Notice text staged by `noticeSetImpl` (update thread) and applied on the
+/// GTK main loop thread via g_idle_add.
+var g_notice_buf: [96]u8 = undefined;
+var g_notice_len: usize = 0;
 
 var shared_impl: ?*Impl = null;
 
@@ -124,8 +144,11 @@ extern fn gtk_main() void;
 extern fn gtk_main_quit() void;
 extern fn gtk_menu_new() ?*anyopaque;
 extern fn gtk_menu_item_new_with_label(label: [*:0]const u8) ?*anyopaque;
+extern fn gtk_menu_item_set_label(menu_item: *anyopaque, label: [*:0]const u8) void;
+extern fn gtk_separator_menu_item_new() ?*anyopaque;
 extern fn gtk_menu_shell_append(menu_shell: *anyopaque, child: *anyopaque) void;
 extern fn gtk_widget_show(widget: *anyopaque) void;
+extern fn gtk_widget_hide(widget: *anyopaque) void;
 
 extern fn app_indicator_new(id: [*:0]const u8, icon_name: [*:0]const u8, category: c_uint) ?*anyopaque;
 extern fn app_indicator_set_status(self_: *anyopaque, status: c_uint) void;
@@ -154,6 +177,7 @@ pub const Platform = struct {
     gpa: std.mem.Allocator,
     mover: types.MouseMover,
     tray: types.TrayController,
+    notice: types.MenuNotice,
 
     pub fn init(opts: InitOptions) !Platform {
         const impl = try opts.gpa.create(Impl);
@@ -162,9 +186,14 @@ pub const Platform = struct {
             .gpa = opts.gpa,
             .on_toggle = opts.on_toggle,
             .on_quit = opts.on_quit,
+            .on_settings = opts.on_settings,
+            .on_check_updates = opts.on_check_updates,
+            .on_open_releases = opts.on_open_releases,
+            .settings_host = opts.settings_host,
             .mouse_display = null,
             .hotkey_display = null,
             .indicator = null,
+            .notice_item = null,
             .hotkey_running = std.atomic.Value(bool).init(true),
             .hotkey_thread = null,
         };
@@ -188,22 +217,38 @@ pub const Platform = struct {
         app_indicator_set_title(ind, app_name);
 
         const menu = gtk_menu_new() orelse return error.GtkMenuFailed;
+        const notice_item = gtk_menu_item_new_with_label("New version") orelse return error.GtkMenuFailed;
+        _ = g_signal_connect_data(notice_item, "activate", @ptrCast(&noticeActivated), impl, null, 0);
+        gtk_menu_shell_append(menu, notice_item);
+        gtk_widget_hide(notice_item);
+        impl.notice_item = notice_item;
+        appendSeparator(menu);
         const toggle_item = gtk_menu_item_new_with_label(menu_toggle_label) orelse return error.GtkMenuFailed;
         const quit_item = gtk_menu_item_new_with_label(menu_quit_label) orelse return error.GtkMenuFailed;
         _ = g_signal_connect_data(toggle_item, "activate", @ptrCast(&toggleActivated), impl, null, 0);
         _ = g_signal_connect_data(quit_item, "activate", @ptrCast(&quitActivated), impl, null, 0);
         gtk_menu_shell_append(menu, toggle_item);
-        gtk_menu_shell_append(menu, quit_item);
         gtk_widget_show(toggle_item);
+        appendSeparator(menu);
+        const check_item = gtk_menu_item_new_with_label(menu_check_updates_label) orelse return error.GtkMenuFailed;
+        _ = g_signal_connect_data(check_item, "activate", @ptrCast(&checkUpdatesActivated), impl, null, 0);
+        gtk_menu_shell_append(menu, check_item);
+        gtk_widget_show(check_item);
+        const settings_item = gtk_menu_item_new_with_label(menu_settings_label) orelse return error.GtkMenuFailed;
+        _ = g_signal_connect_data(settings_item, "activate", @ptrCast(&settingsActivated), impl, null, 0);
+        gtk_menu_shell_append(menu, settings_item);
+        gtk_widget_show(settings_item);
+        appendSeparator(menu);
+        gtk_menu_shell_append(menu, quit_item);
         gtk_widget_show(quit_item);
         app_indicator_set_menu(ind, menu);
-
         impl.hotkey_thread = std.Thread.spawn(.{}, hotkeyLoop, .{impl}) catch return error.X11HotkeyThreadSpawnFailed;
 
         return .{
             .gpa = opts.gpa,
             .mover = .{ .ctx = impl, .getPosFn = getPosTrampoline, .moveToFn = moveToTrampoline },
             .tray = .{ .ctx = impl, .setEnabledFn = setEnabledTrampoline },
+            .notice = .{ .ctx = impl, .setNoticeFn = noticeSetImpl },
         };
     }
 
@@ -296,6 +341,66 @@ fn setEnabledTrampoline(ctx: *anyopaque, enabled: bool) void {
     _ = g_idle_add_full(g_priority_default_idle, applyEnabledIdle, slot_raw, g_free);
 }
 
+/// Stages the notice text (any thread) and applies it on the GTK loop.
+fn noticeSetImpl(ctx: *anyopaque, text: ?[]const u8) void {
+    _ = ctx;
+    if (text) |t| {
+        const n = @min(t.len, g_notice_buf.len - 1);
+        @memcpy(g_notice_buf[0..n], t[0..n]);
+        g_notice_buf[n] = 0;
+        g_notice_len = n;
+    } else {
+        g_notice_len = 0;
+    }
+    const slot_raw = g_malloc(1) orelse return;
+    const slot: *[1]u8 = @ptrCast(slot_raw);
+    slot[0] = 0;
+    _ = g_idle_add_full(g_priority_default_idle, applyNoticeIdle, slot_raw, g_free);
+}
+
+fn applyNoticeIdle(data: ?*anyopaque) callconv(.c) c_int {
+    _ = data;
+    const impl = shared_impl orelse return 0;
+    const item = impl.notice_item orelse return 0;
+    if (g_notice_len == 0) {
+        gtk_widget_hide(item);
+    } else {
+        gtk_menu_item_set_label(item, @ptrCast(&g_notice_buf));
+        gtk_widget_show(item);
+    }
+    return 0;
+}
+
+/// Shows the settings window on the GTK main loop thread.
+pub fn showSettings() void {
+    _ = g_idle_add_full(g_priority_default_idle, showSettingsIdle, null, null);
+}
+
+fn showSettingsIdle(data: ?*anyopaque) callconv(.c) c_int {
+    _ = data;
+    const impl = shared_impl orelse return 0;
+    linux_settings.show(&impl.settings_host);
+    return 0;
+}
+
+/// Status line in the settings window. Safe from any thread.
+pub fn setUpdateStatus(text: ?[]const u8) void {
+    linux_settings.setStatus(text);
+}
+
+/// Opens the releases page with xdg-open.
+pub fn openReleasesPage(io: std.Io) void {
+    var url_buf: [256]u8 = undefined;
+    const url = std.fmt.bufPrintZ(&url_buf, "{s}", .{updater.releases_page_url}) catch return;
+    var child = std.process.spawn(io, .{
+        .argv = &.{ "xdg-open", url },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return;
+    _ = child.wait(io) catch {};
+}
+
 fn applyEnabledIdle(data: ?*anyopaque) callconv(.c) c_int {
     const byte: *const u8 = @ptrCast(data orelse return 0);
     const enabled = byte.* != 0;
@@ -309,6 +414,31 @@ fn applyEnabledIdle(data: ?*anyopaque) callconv(.c) c_int {
         app_indicator_set_title(ind, tooltip_disabled);
     }
     return 0;
+}
+
+fn appendSeparator(menu: *anyopaque) void {
+    if (gtk_separator_menu_item_new()) |sep| {
+        gtk_menu_shell_append(menu, sep);
+        gtk_widget_show(sep);
+    }
+}
+
+fn noticeActivated(widget: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {
+    _ = widget;
+    const impl: *Impl = @ptrCast(@alignCast(data orelse return));
+    impl.on_open_releases();
+}
+
+fn checkUpdatesActivated(widget: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {
+    _ = widget;
+    const impl: *Impl = @ptrCast(@alignCast(data orelse return));
+    impl.on_check_updates();
+}
+
+fn settingsActivated(widget: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {
+    _ = widget;
+    const impl: *Impl = @ptrCast(@alignCast(data orelse return));
+    impl.on_settings();
 }
 
 fn toggleActivated(widget: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {

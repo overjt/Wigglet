@@ -1,6 +1,8 @@
 const std = @import("std");
 const types = @import("types.zig");
 const config = @import("../core/config.zig");
+const updater = @import("../core/updater.zig");
+const macos_settings = @import("macos_settings.zig");
 
 const Sel = *const anyopaque;
 const Imp = ?*const anyopaque;
@@ -112,6 +114,10 @@ const menu_bar_icon_pt: f64 = 18.0;
 
 var g_on_toggle: types.HotkeyCallback = undefined;
 var g_on_quit: *const fn () void = undefined;
+var g_on_settings: *const fn () void = undefined;
+var g_on_check_updates: *const fn () void = undefined;
+var g_on_open_releases: *const fn () void = undefined;
+var g_settings_host: ?types.SettingsHost = null;
 var g_ns_app: ?*anyopaque = null;
 var g_autorelease_pool: ?*anyopaque = null;
 var g_status_item: ?*anyopaque = null;
@@ -124,6 +130,13 @@ var g_tooltip_on: ?*anyopaque = null;
 var g_tooltip_off: ?*anyopaque = null;
 var g_hotkey_ref: ?*anyopaque = null;
 var g_event_handler: ?*anyopaque = null;
+/// Update-notice menu item; hidden until a newer release is detected.
+var g_notice_item: ?*anyopaque = null;
+/// Text for the notice row, copied by `noticeSet` before dispatch. Written
+/// only from the update thread, applied on the main thread; length 0 means
+/// hidden. The buffer always keeps a NUL sentinel in place.
+var g_notice_buf: [80]u8 = undefined;
+var g_notice_len = std.atomic.Value(usize).init(0);
 
 var mover_ctx_slot: u8 = 0;
 var tray_ctx_slot: u8 = 0;
@@ -136,16 +149,25 @@ pub const InitOptions = struct {
     gpa: std.mem.Allocator,
     on_toggle: types.HotkeyCallback,
     on_quit: *const fn () void,
+    on_settings: *const fn () void,
+    on_check_updates: *const fn () void,
+    on_open_releases: *const fn () void,
+    settings_host: types.SettingsHost,
 };
 
 pub const Platform = struct {
     gpa: std.mem.Allocator,
     mover: types.MouseMover,
     tray: types.TrayController,
+    notice: types.MenuNotice,
 
     pub fn init(opts: InitOptions) !Platform {
         g_on_toggle = opts.on_toggle;
         g_on_quit = opts.on_quit;
+        g_on_settings = opts.on_settings;
+        g_on_check_updates = opts.on_check_updates;
+        g_on_open_releases = opts.on_open_releases;
+        g_settings_host = opts.settings_host;
 
         if (dlopen(appkit_path, rtld_now) == null) return error.CocoaUnavailable;
 
@@ -171,6 +193,7 @@ pub const Platform = struct {
             .gpa = opts.gpa,
             .mover = .{ .ctx = @ptrCast(&mover_ctx_slot), .getPosFn = getPointerPos, .moveToFn = movePointerTo },
             .tray = .{ .ctx = @ptrCast(&tray_ctx_slot), .setEnabledFn = traySetEnabled },
+            .notice = .{ .ctx = @ptrCast(&tray_ctx_slot), .setNoticeFn = noticeSet },
         };
     }
 
@@ -198,6 +221,8 @@ pub const Platform = struct {
         g_tooltip_off = null;
         g_hotkey_ref = null;
         g_event_handler = null;
+        g_notice_item = null;
+        g_notice_len.store(0, .seq_cst);
     }
 
     pub fn run(self: *Platform) void {
@@ -244,6 +269,9 @@ fn installHandlerClass() ?*anyopaque {
     const cls = objc_allocateClassPair(super_cls, "ZigAwayHandler", 0) orelse return null;
     _ = class_addMethod(cls, sel_registerName("toggleClicked:"), @ptrCast(&toggleClickedImp), "v@:");
     _ = class_addMethod(cls, sel_registerName("quitClicked:"), @ptrCast(&quitClickedImp), "v@:");
+    _ = class_addMethod(cls, sel_registerName("noticeClicked:"), @ptrCast(&noticeClickedImp), "v@:");
+    _ = class_addMethod(cls, sel_registerName("checkUpdatesClicked:"), @ptrCast(&checkUpdatesClickedImp), "v@:");
+    _ = class_addMethod(cls, sel_registerName("settingsClicked:"), @ptrCast(&settingsClickedImp), "v@:");
     objc_registerClassPair(cls);
     return objc_getClass("ZigAwayHandler");
 }
@@ -252,9 +280,23 @@ fn buildMenu(handler: ?*anyopaque) ?*anyopaque {
     const cls = objc_getClass("NSMenu") orelse return null;
     const raw = sendId(cls, sel_registerName("alloc")) orelse return null;
     const menu = sendObj(raw, sel_registerName("initWithTitle:"), nsString("")) orelse return null;
+    g_notice_item = appendMenuItem(menu, handler, "New version", "noticeClicked:") orelse return null;
+    if (g_notice_item) |item| sendBoolArg(item, sel_registerName("setHidden:"), 1);
+    appendSeparator(menu);
     _ = appendMenuItem(menu, handler, config.menu_toggle_label.ptr, "toggleClicked:") orelse return null;
+    appendSeparator(menu);
+    _ = appendMenuItem(menu, handler, config.menu_check_updates_label.ptr, "checkUpdatesClicked:") orelse return null;
+    _ = appendMenuItem(menu, handler, config.menu_settings_label.ptr, "settingsClicked:") orelse return null;
+    appendSeparator(menu);
     _ = appendMenuItem(menu, handler, config.menu_quit_label.ptr, "quitClicked:") orelse return null;
     return menu;
+}
+
+fn appendSeparator(menu: ?*anyopaque) void {
+    const cls = objc_getClass("NSMenuItem") orelse return;
+    if (sendId(cls, sel_registerName("separatorItem"))) |sep| {
+        sendObjVoid(menu, sel_registerName("addItem:"), sep);
+    }
 }
 
 fn appendMenuItem(menu: ?*anyopaque, handler: ?*anyopaque, title: [*:0]const u8, action: [*:0]const u8) ?*anyopaque {
@@ -305,6 +347,18 @@ fn quitClickedImp(_: ?*anyopaque, _: Sel) callconv(.c) void {
     if (g_ns_app) |app| sendObjVoid(app, sel_registerName("terminate:"), null);
 }
 
+fn noticeClickedImp(_: ?*anyopaque, _: Sel) callconv(.c) void {
+    g_on_open_releases();
+}
+
+fn checkUpdatesClickedImp(_: ?*anyopaque, _: Sel) callconv(.c) void {
+    g_on_check_updates();
+}
+
+fn settingsClickedImp(_: ?*anyopaque, _: Sel) callconv(.c) void {
+    g_on_settings();
+}
+
 fn carbonHotkeyEventHandler(_: ?*anyopaque, event: ?*anyopaque, _: ?*anyopaque) callconv(.c) i32 {
     if (event == null) return event_not_handled;
     if (GetEventKind(event) == k_event_hot_key_pressed) {
@@ -321,6 +375,62 @@ fn traySetEnabled(_: *anyopaque, enabled: bool) void {
 
 fn applyTrayEnabledIdle(_: ?*anyopaque) callconv(.c) void {
     applyTrayEnabled(g_tray_enabled.load(.seq_cst));
+}
+
+/// Shows the settings window on the main thread.
+pub fn showSettings() void {
+    dispatch_async_f(@ptrCast(&_dispatch_main_q), null, showSettingsIdle);
+}
+
+/// Status line in the settings window ("Checking...", "Up to date", ...).
+pub fn setUpdateStatus(text: ?[]const u8) void {
+    macos_settings.setStatus(text);
+}
+
+fn showSettingsIdle(_: ?*anyopaque) callconv(.c) void {
+    if (g_settings_host) |*host| macos_settings.showWindow(host);
+}
+
+/// Opens the releases page in the default browser.
+pub fn openReleasesPage(io: std.Io) void {
+    var url_buf: [256]u8 = undefined;
+    const url = std.fmt.bufPrintZ(&url_buf, "{s}", .{updater.releases_page_url}) catch return;
+    var child = std.process.spawn(io, .{
+        .argv = &.{ "/usr/bin/open", url },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return;
+    _ = child.wait(io) catch {};
+}
+
+fn noticeSet(_: *anyopaque, text: ?[]const u8) void {
+    if (text) |t| {
+        const n = @min(t.len, g_notice_buf.len - 1);
+        @memcpy(g_notice_buf[0..n], t[0..n]);
+        g_notice_buf[n] = 0;
+        g_notice_len.store(n, .seq_cst);
+    } else {
+        g_notice_len.store(0, .seq_cst);
+    }
+    dispatch_async_f(@ptrCast(&_dispatch_main_q), null, applyNoticeIdle);
+}
+
+fn applyNoticeIdle(_: ?*anyopaque) callconv(.c) void {
+    applyNotice(g_notice_len.load(.seq_cst));
+}
+
+/// Must run on the main/AppKit thread.
+fn applyNotice(len: usize) void {
+    const item = g_notice_item orelse return;
+    if (len == 0) {
+        sendBoolArg(item, sel_registerName("setHidden:"), 1);
+        return;
+    }
+    if (nsString(@ptrCast(&g_notice_buf))) |title| {
+        sendObjVoid(item, sel_registerName("setTitle:"), title);
+    }
+    sendBoolArg(item, sel_registerName("setHidden:"), 0);
 }
 
 /// Must run on the main/AppKit thread.

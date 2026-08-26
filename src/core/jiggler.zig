@@ -17,6 +17,9 @@ pub const Jiggler = struct {
     mouse: types.MouseMover,
     tray: types.TrayController,
     gen: jitter.Jitter,
+    /// Current jitter amplitude; atomic so the settings window can adjust it
+    /// live from the UI thread while the ticker thread reads it.
+    amplitude: std.atomic.Value(i32),
     /// Position the cursor should stay around while enabled; null while disabled.
     anchor: ?types.Point = null,
     /// Where the cursor was left after our last move; null when we did not
@@ -35,7 +38,13 @@ pub const Jiggler = struct {
             .mouse = mouse,
             .tray = tray,
             .gen = jitter.Jitter.initWithRange(seed, amplitude_px),
+            .amplitude = std.atomic.Value(i32).init(amplitude_px),
         };
+    }
+
+    /// Adjusts the jitter amplitude at runtime; takes effect on the next tick.
+    pub fn setAmplitude(self: *Jiggler, amplitude_px: i32) void {
+        self.amplitude.store(amplitude_px, .seq_cst);
     }
 
     /// One scheduler tick.
@@ -59,7 +68,7 @@ pub const Jiggler = struct {
         }
 
         const base = self.anchor orelse pos;
-        const offset = self.gen.nextOffset();
+        const offset = self.gen.nextOffsetWithRange(self.amplitude.load(.seq_cst));
         const target = types.Point{ .x = base.x + offset.x, .y = base.y + offset.y };
         self.mouse.moveTo(target);
         self.anchor = base;
@@ -174,4 +183,21 @@ test "toggleWithTraySync reflects every transition on the tray" {
     try std.testing.expect(f.state.isEnabled());
     try std.testing.expect(!f.jiggler.toggleWithTraySync());
     try std.testing.expectEqualSlices(bool, &.{ true, false }, f.tray_mock.states.items);
+}
+
+test "setAmplitude takes effect on subsequent ticks" {
+    const f = try Fixture.create(std.testing.allocator);
+    defer f.destroy(std.testing.allocator);
+    f.mouse_mock.pos = .{ .x = 100, .y = 100 };
+    f.state.setEnabled(true);
+    f.jiggler.tick();
+    f.jiggler.setAmplitude(20);
+    for (0..50) |_| {
+        f.mouse_mock.pos = f.mouse_mock.moves.items[f.mouse_mock.moves.items.len - 1];
+        f.jiggler.tick();
+    }
+    for (f.mouse_mock.moves.items) |m| {
+        try std.testing.expect(m.x >= 80 and m.x <= 120);
+        try std.testing.expect(m.y >= 80 and m.y <= 120);
+    }
 }
