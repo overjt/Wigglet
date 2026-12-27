@@ -1,0 +1,207 @@
+/// The GTK 3 settings window, dark through a style sheet. Every control applies and saves the
+/// settings at once. Everything here runs on the main thread.
+namespace wigglet.linux
+
+const HORIZONTAL: i32 = 0
+const VERTICAL: i32 = 1
+const POSITION_RIGHT: i32 = 1
+const WINDOW_TOPLEVEL: i32 = 0
+const STYLE_PRIORITY_APPLICATION: u32 = 600
+
+const DARK_CSS: str = """
+    window { background-color: #1E1E1E; }
+    label { color: #E6E6E6; }
+    checkbutton { color: #E6E6E6; }
+    combobox { color: #E6E6E6; }
+    button { color: #E6E6E6; }
+    scale { color: #E6E6E6; }
+    separator { color: #3C3C3C; }
+    """
+
+/// The window and the controls that are read or updated after it is built.
+@derive(Copy)
+struct SettingsWindow {
+    window: Widget
+    interval: Widget
+    interval_value: Widget
+    amplitude: Widget
+    amplitude_value: Widget
+    check_updates: Widget
+    check_hours: Widget
+    status: Widget
+    autostart: Widget
+    start_enabled: Widget
+}
+
+@target(os: "linux")
+pub shareable extern service SettingsCallbacks {
+    @c_symbol("wigglet_gtk_control_changed") priv fn control_changed() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("wigglet_gtk_check_now") priv fn check_now() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("wigglet_gtk_settings_closed") priv fn closed() -> std.ffi.CFn<fn(u64, u64) -> ()>
+}
+
+/// Builds the window; `ui` is the [[Ui]] box its callbacks work on.
+fn SettingsWindow.build(ui: u64) -> SettingsWindow needs { Gtk, SettingsCallbacks } {
+    apply_dark_style()
+    let window = Gtk.window(WINDOW_TOPLEVEL)
+    Gtk.set_title(window, c_text(wigglet.config.SETTINGS_TITLE))
+    Gtk.set_default_size(window, 440, 470)
+    // Closing destroys the window, so the next "Settings..." has to build a new one.
+    let _ = Gtk.connect(window, c"destroy", SettingsCallbacks.closed(), ui, 0, 0)
+    let root = Gtk.row(VERTICAL, 12)
+    Gtk.add(window, root)
+    Gtk.set_margin_start(root, 20)
+    Gtk.set_margin_end(root, 20)
+    Gtk.set_margin_top(root, 16)
+    Gtk.set_margin_bottom(root, 16)
+
+    add_section(root, wigglet.config.SETTINGS_GROUP_JIGGLER)
+    let interval_value = add_labelled(root, wigglet.config.SETTINGS_INTERVAL, Gtk.label(c_text("")))
+    let interval = add_scale(root, ui, wigglet.MIN_INTERVAL_MS.to_f64(), wigglet.MAX_INTERVAL_MS.to_f64(), 10.0)
+    let amplitude_value = add_labelled(root, wigglet.config.SETTINGS_AMPLITUDE, Gtk.label(c_text("")))
+    let amplitude = add_scale(root, ui, wigglet.MIN_AMPLITUDE_PX.to_f64(), wigglet.MAX_AMPLITUDE_PX.to_f64(), 1.0)
+    Gtk.add(root, Gtk.separator(HORIZONTAL))
+
+    add_section(root, wigglet.config.SETTINGS_GROUP_UPDATES)
+    let check_updates = add_checkbox(root, ui, wigglet.config.SETTINGS_CHECK_UPDATES)
+    let check_hours = add_labelled(root, wigglet.config.SETTINGS_CHECK_INTERVAL, Gtk.combo())
+    for hours in wigglet.CHECK_HOURS { Gtk.add_choice(check_hours, c_text("$hours h")) }
+    let _ = Gtk.connect(check_hours, c"changed", SettingsCallbacks.control_changed(), ui, 0, 0)
+    let check_row = Gtk.row(HORIZONTAL, 8)
+    let check_now = Gtk.button(c_text(wigglet.config.SETTINGS_CHECK_NOW))
+    let _ = Gtk.connect(check_now, c"clicked", SettingsCallbacks.check_now(), ui, 0, 0)
+    Gtk.add(check_row, check_now)
+    let status = Gtk.label(c_text(""))
+    Gtk.add(check_row, status)
+    Gtk.add(root, check_row)
+    Gtk.add(root, Gtk.separator(HORIZONTAL))
+
+    add_section(root, wigglet.config.SETTINGS_GROUP_GENERAL)
+    let autostart = add_checkbox(root, ui, wigglet.config.SETTINGS_AUTOSTART)
+    let start_enabled = add_checkbox(root, ui, wigglet.config.SETTINGS_START_ENABLED)
+    SettingsWindow {
+        window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, status
+        autostart, start_enabled
+    }
+}
+
+fn apply_dark_style() needs { Gtk } {
+    let .Some(screen) = Gtk.default_screen() else { return }
+    let provider = Gtk.css_provider()
+    let _ = Gtk.load_css(provider, DARK_CSS, 0)
+    Gtk.add_provider(screen, provider, STYLE_PRIORITY_APPLICATION)
+}
+
+fn add_section(root: Widget, title: str) needs { Gtk } {
+    let heading = Gtk.label(c_text(""))
+    Gtk.set_markup(heading, c_text("<b>$title</b>"))
+    Gtk.set_margin_top(heading, 4)
+    Gtk.add(root, heading)
+}
+
+/// Adds a row with `text` followed by `control`, which it returns.
+fn add_labelled(root: Widget, text: str, control: Widget) -> Widget needs { Gtk } {
+    let row = Gtk.row(HORIZONTAL, 8)
+    Gtk.add(row, Gtk.label(c_text(text)))
+    Gtk.add(row, control)
+    Gtk.add(root, row)
+    control
+}
+
+fn add_scale(root: Widget, ui: u64, min: f64, max: f64, step: f64) -> Widget needs { Gtk, SettingsCallbacks } {
+    let scale = Gtk.scale(HORIZONTAL, min, max, step)
+    Gtk.set_value_position(scale, POSITION_RIGHT)
+    let _ = Gtk.connect(scale, c"value-changed", SettingsCallbacks.control_changed(), ui, 0, 0)
+    Gtk.add(root, scale)
+    scale
+}
+
+fn add_checkbox(root: Widget, ui: u64, title: str) -> Widget needs { Gtk, SettingsCallbacks } {
+    let box = Gtk.checkbox(c_text(title))
+    let _ = Gtk.connect(box, c"toggled", SettingsCallbacks.control_changed(), ui, 0, 0)
+    Gtk.add(root, box)
+    box
+}
+
+/// Shows `s` and the autostart state in the controls, then brings the window to the front.
+fn SettingsWindow.show(w: SettingsWindow, s: wigglet.Settings) needs { Gtk, std.sys.Env, std.sys.Fs } {
+    Gtk.set_value(w.interval, s.interval_ms.to_f64())
+    Gtk.set_value(w.amplitude, s.amplitude_px.to_f64())
+    set_checked(w.check_updates, s.check_updates)
+    Gtk.set_choice(w.check_hours, wigglet.check_hours_index(s.check_interval_hours).to_i32())
+    set_checked(w.autostart, autostart_enabled())
+    set_checked(w.start_enabled, s.start_enabled)
+    w.show_values()
+    Gtk.show_all(w.window)
+    Gtk.present(w.window)
+}
+
+fn SettingsWindow.show_values(w: SettingsWindow) needs { Gtk } {
+    Gtk.set_text(w.interval_value, c_text("${w.interval_ms()} ms"))
+    Gtk.set_text(w.amplitude_value, c_text("${w.amplitude_px()} px"))
+}
+
+fn SettingsWindow.interval_ms(w: SettingsWindow) -> u64 needs { Gtk } { Gtk.value(w.interval).round().to_u64() }
+
+fn SettingsWindow.amplitude_px(w: SettingsWindow) -> i32 needs { Gtk } { Gtk.value(w.amplitude).round().to_i32() }
+
+/// The settings the controls show, after bringing the autostart entry in line with its checkbox.
+fn SettingsWindow.read(w: SettingsWindow) -> wigglet.Settings needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let autostart = is_checked(w.autostart)
+    if autostart != autostart_enabled() && !set_autostart(autostart) {
+        // The entry could not be changed; keep the checkbox honest.
+        autostart = !autostart
+        set_checked(w.autostart, autostart)
+    }
+    wigglet.Settings {
+        interval_ms: w.interval_ms()
+        amplitude_px: w.amplitude_px()
+        check_updates: is_checked(w.check_updates)
+        check_interval_hours: wigglet.check_hours_at(Gtk.choice(w.check_hours).to_i64())
+        autostart
+        start_enabled: is_checked(w.start_enabled)
+    }
+}
+
+fn is_checked(box: Widget) -> bool needs { Gtk } { Gtk.is_active(box) != 0 }
+
+fn set_checked(box: Widget, on: bool) needs { Gtk } { Gtk.set_active(box, if on { 1 } else { 0 }) }
+
+/// Runs `act` while the control signals it causes are ignored: GTK also reports changes made by
+/// the program, and applying a half-filled window would overwrite settings.
+fn without_signals(ui: u64, act: () -> ()) {
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.syncing = true }
+    act()
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.syncing = false }
+}
+
+@target(os: "linux")
+@c_fn("wigglet_gtk_control_changed")
+fn control_changed(_widget: u64, ui: u64) {
+    let syncing = std.hot.with_box<Ui, bool>(ui) { u => u.syncing }
+    if syncing { return }
+    let .Some(w) = settings_window(ui) else { return }
+    provide { std.sys.Host, Gtk } {
+        without_signals(ui) {
+            w.show_values()
+            let s = w.read()
+            with_app(ui) { app =>
+                let _ = app.apply_settings(s)
+            }
+        }
+    }
+}
+
+@target(os: "linux")
+@c_fn("wigglet_gtk_check_now")
+fn check_now(_widget: u64, ui: u64) {
+    let .Some(w) = settings_window(ui) else { return }
+    provide { Gtk } { Gtk.set_text(w.status, c_text(wigglet.config.STATUS_CHECKING)) }
+    with_app(ui) { app => app.request_update_check() }
+}
+
+@target(os: "linux")
+@c_fn("wigglet_gtk_settings_closed")
+fn settings_closed(_widget: u64, ui: u64) {
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = .None }
+}

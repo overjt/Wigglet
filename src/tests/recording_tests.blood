@@ -1,0 +1,51 @@
+/// Recording layers for the services the core needs, and the tests' shorthand for driving them.
+namespace wigglet
+
+struct Recorded {
+    moves: Vec<Point>
+    /// Simulated pointer position. `move_to` updates it; a test sets it to act as the user.
+    pointer: Point
+    tray: Vec<bool>
+    notices: Vec<Option<str>>
+    statuses: Vec<Option<str>>
+}
+
+service Recording {
+    fn moves() -> Vec<Point>
+    fn place_pointer(at: Point)
+    fn tray() -> Vec<bool>
+    fn notices() -> Vec<Option<str>>
+    fn statuses() -> Vec<Option<str>>
+}
+
+layer Recorder: MouseMover, TrayController, UpdateDisplay, Recording {
+    let log: std.sync.Shared<std.sync.Mutex<Recorded>> =
+        std.sync.Shared.new_mutex<Recorded>(Recorded { moves: [], pointer: Point { x: 0, y: 0 }, tray: [], notices: [], statuses: [] })
+    fn position() -> Point { std.sync.Shared.with_mutex(log) { mut r => r.pointer } }
+    fn move_to(target: Point) {
+        std.sync.Shared.with_mutex(log) { mut r =>
+            r.moves.push(target)
+            r.pointer = target
+        }
+    }
+    fn set_enabled(enabled: bool) { std.sync.Shared.with_mutex(log) { mut r => r.tray.push(enabled) } }
+    fn set_notice(text: Option<str>) { std.sync.Shared.with_mutex(log) { mut r => r.notices.push(text.clone()) } }
+    fn set_status(text: Option<str>) { std.sync.Shared.with_mutex(log) { mut r => r.statuses.push(text.clone()) } }
+    fn moves() -> Vec<Point> { std.sync.Shared.with_mutex(log) { mut r => r.moves.clone() } }
+    fn place_pointer(at: Point) { std.sync.Shared.with_mutex(log) { mut r => r.pointer = at } }
+    fn tray() -> Vec<bool> { std.sync.Shared.with_mutex(log) { mut r => r.tray.clone() } }
+    fn notices() -> Vec<Option<str>> { std.sync.Shared.with_mutex(log) { mut r => r.notices.clone() } }
+    fn statuses() -> Vec<Option<str>> { std.sync.Shared.with_mutex(log) { mut r => r.statuses.clone() } }
+}
+
+/// Answers every request with `status` and `body`, or fails like a dead network for status 0.
+layer CannedHttp(status: i64, body: str): HttpClient {
+    fn get(_url: str, _headers: Vec<HttpHeader>) -> HttpResponse fails { CheckError } {
+        if status == 0 { fail .NetworkFailed }
+        HttpResponse { status, body: std.bytes.Bytes.from_vec(std.bytes.of_str(body)) }
+    }
+}
+
+fn within(p: Point, center: Point, r: i32) -> bool {
+    p.x >= center.x - r && p.x <= center.x + r && p.y >= center.y - r && p.y <= center.y + r
+}

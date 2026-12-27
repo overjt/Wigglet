@@ -1,0 +1,81 @@
+/// HTTPS through libcurl, which verifies the certificate and the host name against the system's
+/// certificate store.
+namespace wigglet.linux
+
+@repr(transparent) @derive(Copy)
+struct Curl { priv raw: u64 }
+
+/// `curl_easy_setopt` and `curl_easy_getinfo` are variadic, which Blood cannot declare. On the
+/// Linux targets, x86-64 and arm64, a variadic call passes integers and pointers exactly like a
+/// fixed one, so each argument type used here gets its own declaration.
+@target(os: "linux")
+pub shareable extern service LibCurl {
+    priv fn easy_init() -> Option<Curl> = "curl_easy_init"
+    priv fn set_text(curl: Curl, option: i32, @ptr value: [u8]) -> i32 = "curl_easy_setopt"
+    priv fn set_long(curl: Curl, option: i32, value: i64) -> i32 = "curl_easy_setopt"
+    priv fn set_pointer(curl: Curl, option: i32, value: u64) -> i32 = "curl_easy_setopt"
+    priv fn set_callback(curl: Curl, option: i32, value: std.ffi.CFn<fn(std.ffi.Ptr<u8>, u64, u64, u64) -> u64>) -> i32 = "curl_easy_setopt"
+    priv fn perform(curl: Curl) -> i32 = "curl_easy_perform"
+    priv fn info_long(curl: Curl, info: i32, mut value: i64) -> i32 = "curl_easy_getinfo"
+    priv fn cleanup(curl: Curl) = "curl_easy_cleanup"
+    priv fn append_header(list: u64, @ptr line: [u8]) -> u64 = "curl_slist_append"
+    priv fn free_headers(list: u64) = "curl_slist_free_all"
+    priv fn copy(@ptr mut to: [u8], from: std.ffi.Ptr<u8>, len: u64) -> u64 = "memcpy"
+    @c_symbol("wigglet_curl_write") priv fn on_write() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, u64, u64, u64) -> u64>
+}
+
+const OPT_URL: i32 = 10002
+const OPT_HTTP_HEADER: i32 = 10023
+const OPT_WRITE_DATA: i32 = 10001
+const OPT_WRITE_FUNCTION: i32 = 20011
+const OPT_TIMEOUT: i32 = 13
+const OPT_FOLLOW_LOCATION: i32 = 52
+const OPT_SSL_VERIFY_PEER: i32 = 64
+const OPT_SSL_VERIFY_HOST: i32 = 81
+/// Without it libcurl may use SIGALRM for timeouts, which is unsafe with threads.
+const OPT_NO_SIGNAL: i32 = 99
+const INFO_RESPONSE_CODE: i32 = 0x200002
+const REQUEST_TIMEOUT_S: i64 = 60
+
+/// Appends each chunk to the `Bytes` box behind `body`; taking all of it means success.
+@target(os: "linux")
+@c_fn("wigglet_curl_write")
+fn curl_write(data: std.ffi.Ptr<u8>, size: u64, count: u64, body: u64) -> u64 {
+    let len = size * count
+    let chunk: Vec<u8> = Vec.filled<u8>(len, 0)
+    provide { LibCurl } { let _ = LibCurl.copy(mut chunk.items.slice_mut(0, len), data, len) }
+    std.hot.with_box_mut<std.bytes.Bytes, ()>(body) { mut b => b.push_bytes(chunk) }
+    len
+}
+
+pub layer NativeHttp: wigglet.HttpClient needs { LibCurl } {
+    fn get(url: str, headers: Vec<wigglet.HttpHeader>) -> wigglet.HttpResponse fails { wigglet.CheckError } {
+        let .Some(curl) = LibCurl.easy_init() else { fail .NetworkFailed }
+        defer LibCurl.cleanup(curl)
+        let list: u64 = 0
+        for h in headers { list = LibCurl.append_header(list, c_text("${h.name}: ${h.value}")) }
+        defer LibCurl.free_headers(list)
+
+        let _ = LibCurl.set_text(curl, OPT_URL, c_text(url))
+        let _ = LibCurl.set_pointer(curl, OPT_HTTP_HEADER, list)
+        let _ = LibCurl.set_long(curl, OPT_FOLLOW_LOCATION, 1)
+        let _ = LibCurl.set_long(curl, OPT_NO_SIGNAL, 1)
+        let _ = LibCurl.set_long(curl, OPT_TIMEOUT, REQUEST_TIMEOUT_S)
+        // The defaults, stated because the update check relies on them; a refusal is fatal.
+        if LibCurl.set_long(curl, OPT_SSL_VERIFY_PEER, 1) != 0 { fail .NetworkFailed }
+        if LibCurl.set_long(curl, OPT_SSL_VERIFY_HOST, 2) != 0 { fail .NetworkFailed }
+        let _ = LibCurl.set_callback(curl, OPT_WRITE_FUNCTION, LibCurl.on_write())
+        let received = std.hot.box_new<std.bytes.Bytes>(std.bytes.Bytes.new())
+        let _ = LibCurl.set_pointer(curl, OPT_WRITE_DATA, received)
+
+        let outcome = LibCurl.perform(curl)
+        let body = std.hot.box_into_inner<std.bytes.Bytes>(received)
+        if outcome != 0 { fail .NetworkFailed }
+        let status: i64 = 0
+        let _ = LibCurl.info_long(curl, INFO_RESPONSE_CODE, mut status)
+        wigglet.HttpResponse { status, body: move body }
+    }
+}
+
+/// `text` with the NUL terminator C expects.
+fn c_text(text: str) -> str { "$text\0" }

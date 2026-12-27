@@ -1,0 +1,183 @@
+/// The Win32 calls behind the tray, the settings window and the registry. Declarations only.
+namespace wigglet.windows
+
+/// Any handle: windows, menus, icons, brushes, fonts, modules.
+@repr(transparent) @derive(Copy)
+pub struct Handle { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+struct ScreenPoint { x: i32 = 0, y: i32 = 0 }
+
+@repr(C) @derive(Copy)
+struct WndClass {
+    style: u32 = 0
+    procedure: u64
+    class_extra: i32 = 0
+    window_extra: i32 = 0
+    instance: Handle
+    icon: u64 = 0
+    cursor: u64 = 0
+    background: u64 = 0
+    menu_name: u64 = 0
+    /// Null-terminated UTF-16 that must outlive the class.
+    class_name: u64
+}
+
+/// `MSG`
+@repr(C) @derive(Copy)
+struct WindowMessage {
+    window: u64 = 0
+    message: u32 = 0
+    wparam: u64 = 0
+    lparam: i64 = 0
+    time: u32 = 0
+    at: ScreenPoint = ScreenPoint {}
+    reserved: u32 = 0
+}
+
+/// `NOTIFYICONDATAW`
+@repr(C) @derive(Copy)
+struct NotifyIconData {
+    size: u32 = 976
+    window: Handle
+    id: u32
+    flags: u32
+    callback_message: u32
+    icon: Handle
+    tip: [u16; 128] = [0; 128]
+    state: u32 = 0
+    state_mask: u32 = 0
+    info: [u16; 256] = [0; 256]
+    version: u32 = 0
+    info_title: [u16; 64] = [0; 64]
+    info_flags: u32 = 0
+    guid: [u32; 4] = [0; 4]
+    balloon_icon: u64 = 0
+}
+
+/// `LOGFONTW`
+@repr(C) @derive(Copy)
+struct LogFont {
+    height: i32 = 0
+    width: i32 = 0
+    escapement: i32 = 0
+    orientation: i32 = 0
+    weight: i32 = 0
+    /// Italic, underline, strike-out, character set, precisions, quality, pitch and family.
+    traits: [u8; 8] = [0; 8]
+    face_name: [u16; 32] = [0; 32]
+}
+
+/// `NONCLIENTMETRICSW`
+@repr(C) @derive(Copy)
+struct NonClientMetrics {
+    size: u32 = 504
+    /// Border width, scroll width and height, caption width and height.
+    sizes: [i32; 5] = [0; 5]
+    caption_font: LogFont = LogFont {}
+    small_caption: [i32; 2] = [0; 2]
+    small_caption_font: LogFont = LogFont {}
+    menu: [i32; 2] = [0; 2]
+    menu_font: LogFont = LogFont {}
+    status_font: LogFont = LogFont {}
+    message_font: LogFont = LogFont {}
+    padded_border_width: i32 = 0
+}
+
+/// `INITCOMMONCONTROLSEX`
+@repr(C) @derive(Copy)
+struct CommonControls { size: u32 = 8, classes: u32 }
+
+@target(os: "windows")
+pub shareable extern service Win32 {
+    priv fn module_handle(name: u64) -> Option<Handle> = "GetModuleHandleW"
+    priv fn last_error() -> u32 = "GetLastError"
+    /// A copy of `text` that lives as long as the process.
+    priv fn duplicate(@ptr text: [u16]) -> u64 = "_wcsdup"
+
+    priv fn register_class(class: WndClass) -> u16 = "RegisterClassW"
+    priv fn create_window(ex_style: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: Option<Handle>, menu: u64, instance: Handle, param: u64) -> Option<Handle> = "CreateWindowExW"
+    priv fn destroy_window(window: Handle) -> i32 = "DestroyWindow"
+    priv fn default_procedure(window: Handle, message: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW"
+    priv fn set_window_long(window: Handle, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    priv fn window_long(window: Handle, index: i32) -> u64 = "GetWindowLongPtrW"
+    priv fn get_message(mut message: WindowMessage, window: u64, min: u32, max: u32) -> i32 = "GetMessageW"
+    priv fn translate_message(message: WindowMessage) -> i32 = "TranslateMessage"
+    priv fn dispatch_message(message: WindowMessage) -> i64 = "DispatchMessageW"
+    priv fn post_quit(code: i32) = "PostQuitMessage"
+    priv fn post_message(window: Handle, message: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW"
+    priv fn send(window: Handle, message: u32, wparam: u64, lparam: i64) -> i64 = "SendMessageW"
+    priv fn send_text(window: Handle, message: u32, wparam: u64, @ptr text: [u16]) -> i64 = "SendMessageW"
+    priv fn show_window(window: Handle, command: i32) -> i32 = "ShowWindow"
+    priv fn set_foreground(window: Handle) -> i32 = "SetForegroundWindow"
+    priv fn set_text(window: Handle, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    priv fn control(window: Handle, id: i32) -> Option<Handle> = "GetDlgItem"
+    priv fn dpi(window: Handle) -> u32 = "GetDpiForWindow"
+
+    priv fn register_hotkey(window: Handle, id: i32, modifiers: u32, key: u32) -> i32 = "RegisterHotKey"
+    priv fn create_icon(@ptr png: [u8], len: u32, is_icon: i32, version: u32, width: i32, height: i32, flags: u32) -> Option<Handle> = "CreateIconFromResourceEx"
+    priv fn destroy_icon(icon: Handle) -> i32 = "DestroyIcon"
+    priv fn cursor_position(mut at: ScreenPoint) -> i32 = "GetCursorPos"
+    priv fn set_cursor_position(x: i32, y: i32) -> i32 = "SetCursorPos"
+
+    priv fn create_menu() -> Option<Handle> = "CreatePopupMenu"
+    priv fn append_menu(menu: Handle, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW"
+    priv fn insert_menu(menu: Handle, position: u32, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "InsertMenuW"
+    priv fn delete_menu(menu: Handle, position: u32, flags: u32) -> i32 = "DeleteMenu"
+    priv fn destroy_menu(menu: Handle) -> i32 = "DestroyMenu"
+    priv fn track_menu(menu: Handle, flags: u32, x: i32, y: i32, reserved: i32, window: Handle, rect: u64) -> i32 = "TrackPopupMenu"
+    priv fn notify_icon(action: u32, data: NotifyIconData) -> i32 = "Shell_NotifyIconW"
+    priv fn shell_execute(window: u64, @ptr verb: [u16], @ptr file: [u16], parameters: u64, directory: u64, show: i32) -> i64 = "ShellExecuteW"
+
+    priv fn init_common_controls(controls: CommonControls) -> i32 = "InitCommonControlsEx"
+    priv fn system_parameters(action: u32, param: u32, mut metrics: NonClientMetrics, flags: u32) -> i32 = "SystemParametersInfoW"
+    priv fn create_font(font: LogFont) -> Option<Handle> = "CreateFontIndirectW"
+    priv fn create_brush(color: u32) -> Option<Handle> = "CreateSolidBrush"
+    priv fn set_text_color(context: u64, color: u32) -> u32 = "SetTextColor"
+    priv fn set_background_color(context: u64, color: u32) -> u32 = "SetBkColor"
+    priv fn set_window_attribute(window: Handle, attribute: u32, value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
+    priv fn set_theme(window: Handle, @ptr name: [u16], ids: u64) -> i32 = "SetWindowTheme"
+
+    priv fn registry_set(key: u64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], size: u32) -> i32 = "RegSetKeyValueW"
+    priv fn registry_delete(key: u64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    priv fn registry_get(key: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, data: u64, size: u64) -> i32 = "RegGetValueW"
+}
+
+/// `text` as null-terminated UTF-16.
+fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text) }
+
+/// Reads and moves the pointer, in virtual-screen coordinates.
+pub layer Mouse: wigglet.MouseMover needs { Win32 } {
+    fn position() -> wigglet.Point {
+        let at = ScreenPoint {}
+        if Win32.cursor_position(mut at) == 0 { return wigglet.Point { x: 0, y: 0 } }
+        wigglet.Point { x: at.x, y: at.y }
+    }
+    fn move_to(target: wigglet.Point) { let _ = Win32.set_cursor_position(target.x, target.y) }
+}
+
+/// Starting at login through the user's `Run` registry key.
+const CURRENT_USER: u64 = 0xFFFFFFFF80000001
+const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const RUN_VALUE: str = "Wigglet"
+const REG_SZ: u32 = 1
+const ACCEPT_REG_SZ: u32 = 2
+const ERROR_FILE_NOT_FOUND: i32 = 2
+
+fn autostart_enabled() -> bool needs { Win32 } {
+    Win32.registry_get(CURRENT_USER, wide(RUN_KEY), wide(RUN_VALUE), ACCEPT_REG_SZ, 0, 0, 0) == 0
+}
+
+/// Writes or removes the value; false when that fails.
+fn set_autostart(on: bool) -> bool needs { Win32, std.sys.Process } {
+    if !on {
+        let outcome = Win32.registry_delete(CURRENT_USER, wide(RUN_KEY), wide(RUN_VALUE))
+        return outcome == 0 || outcome == ERROR_FILE_NOT_FOUND
+    }
+    let located = try std.sys.Process.self_path()
+    let .Ok(program) = located else { return false }
+    // Quoted, so a path with spaces stays one word.
+    let command = wide("\"$program\"")
+    let size = (command.len() * 2).to_u32()
+    Win32.registry_set(CURRENT_USER, wide(RUN_KEY), wide(RUN_VALUE), REG_SZ, command, size) == 0
+}

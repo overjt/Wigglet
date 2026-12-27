@@ -1,0 +1,32 @@
+namespace wigglet
+
+const RANGE: i32 = wigglet.config.DEFAULT_MAX_DELTA_PX
+
+test "jitter stays within range" {
+    let j = Jitter.new(42)
+    for _ in 0..1000 {
+        let v = j.next(RANGE)
+        assert v >= -5 && v <= 5
+    }
+}
+
+test "jitter with same seed is deterministic" {
+    let a = Jitter.new(7)
+    let b = Jitter.new(7)
+    for _ in 0..50 { assert a.next(RANGE) == b.next(RANGE) }
+}
+
+test "jitter produces varied output over many samples" {
+    let j = Jitter.new(1234)
+    let first = j.next(RANGE)
+    let different = false
+    for _ in 0..99 {
+        if j.next(RANGE) != first { different = true }
+    }
+    assert different
+}
+
+test "jitter with zero range always returns zero" {
+    let j = Jitter.new(99)
+    for _ in 0..10 { assert j.next(0) == 0 }
+}

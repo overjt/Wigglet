@@ -1,0 +1,32 @@
+/// Starting at login through an XDG autostart entry, `~/.config/autostart/wigglet.desktop`.
+namespace wigglet.linux
+
+const DESKTOP_FILE_NAME: str = "wigglet.desktop"
+
+fn autostart_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(config) { return .Some("$config/autostart") }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    .Some("$home/.config/autostart")
+}
+
+fn autostart_enabled() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = autostart_dir() else { return false }
+    std.sys.Fs.exists("$dir/$DESKTOP_FILE_NAME") ?? false
+}
+
+/// Writes or removes the entry; false when that fails.
+fn set_autostart(on: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(dir) = autostart_dir() else { return false }
+    let path = "$dir/$DESKTOP_FILE_NAME"
+    if !on { return !autostart_enabled() || (try std.sys.Fs.remove(path)).is_ok() }
+    (try write_entry(dir, path)).is_ok()
+}
+
+fn write_entry(dir: str, path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(path, desktop_entry(std.sys.Process.self_path()?))?
+}
+
+fn desktop_entry(program: str) -> str {
+    "[Desktop Entry]\nType=Application\nName=Wigglet\nExec=$program\nX-GNOME-Autostart-enabled=true\n"
+}

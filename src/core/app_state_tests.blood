@@ -1,0 +1,41 @@
+namespace wigglet
+
+test "starts disabled" {
+    assert !AppState.disabled().is_enabled()
+}
+
+test "toggle enables then disables" {
+    let s = AppState.disabled()
+    assert s.toggle()
+    assert s.is_enabled()
+    assert !s.toggle()
+    assert !s.is_enabled()
+}
+
+test "set_enabled forces explicit state" {
+    let s = AppState.disabled()
+    s.set_enabled(true)
+    assert s.is_enabled()
+    s.set_enabled(true)
+    assert s.is_enabled()
+    s.set_enabled(false)
+    assert !s.is_enabled()
+}
+
+fn toggle_many(s: AppState, n: u64) {
+    for _ in 0..n { let _ = s.toggle() }
+}
+
+test "concurrent toggles are never lost" {
+    let s = AppState.disabled()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let a = fork { toggle_many(s, 10_000) }
+            let b = fork { toggle_many(s, 10_001) }
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+    }
+    // An odd number of toggles from disabled lands on enabled.
+    assert s.is_enabled()
+}

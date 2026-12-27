@@ -1,0 +1,95 @@
+namespace wigglet
+
+struct Rig { control: JigglerControl, jiggler: Jiggler }
+
+fn rig() -> Rig {
+    Rig { control: JigglerControl.new(wigglet.config.DEFAULT_MAX_DELTA_PX), jiggler: Jiggler.new(42) }
+}
+
+fn Rig.ticks(mut r: Rig, n: u64) needs { MouseMover } {
+    for _ in 0..n { r.jiggler.tick(r.control) }
+}
+
+test "tick does not move when disabled" {
+    provide { Recorder } {
+        let r = rig()
+        r.ticks(2)
+        assert Recording.moves().len() == 0
+    }
+}
+
+test "tick jitters around the anchor while enabled" {
+    provide { Recorder } {
+        let r = rig()
+        Recording.place_pointer(Point { x: 100, y: 100 })
+        r.control.state.set_enabled(true)
+        r.ticks(50)
+        let moves = Recording.moves()
+        assert moves.len() == 50
+        for m in moves { assert within(m, Point { x: 100, y: 100 }, 5) }
+    }
+}
+
+test "tick skips and re-anchors when the user moves the pointer" {
+    provide { Recorder } {
+        let r = rig()
+        r.control.state.set_enabled(true)
+        r.ticks(3)
+        assert Recording.moves().len() == 3
+
+        // The user drags the cursor elsewhere.
+        Recording.place_pointer(Point { x: 500, y: 500 })
+        r.ticks(1)
+        assert Recording.moves().len() == 3
+
+        // The next tick resumes around the new position, not the old anchor.
+        r.ticks(1)
+        let moves = Recording.moves()
+        assert moves.len() == 4
+        assert within(moves[3], Point { x: 500, y: 500 }, 5)
+    }
+}
+
+test "anchor resets after disable and re-enable" {
+    provide { Recorder } {
+        let r = rig()
+        Recording.place_pointer(Point { x: 10, y: 10 })
+        r.control.state.set_enabled(true)
+        r.ticks(1)
+        assert within(Recording.moves()[0], Point { x: 10, y: 10 }, 5)
+
+        r.control.state.set_enabled(false)
+        r.ticks(1) // clears the anchor
+        Recording.place_pointer(Point { x: 400, y: 300 })
+        r.control.state.set_enabled(true)
+        r.ticks(1)
+        assert within(Recording.moves()[1], Point { x: 400, y: 300 }, 5)
+    }
+}
+
+test "toggle_with_tray reflects every transition on the tray" {
+    provide { Recorder } {
+        let r = rig()
+        assert r.control.toggle_with_tray()
+        assert r.control.state.is_enabled()
+        assert !r.control.toggle_with_tray()
+        assert Recording.tray() == [true, false]
+    }
+}
+
+test "set_amplitude takes effect on subsequent ticks" {
+    provide { Recorder } {
+        let r = rig()
+        Recording.place_pointer(Point { x: 100, y: 100 })
+        r.control.state.set_enabled(true)
+        r.ticks(1)
+        r.control.set_amplitude(20)
+        r.ticks(50)
+        let widest: i32 = 0
+        for m in Recording.moves() {
+            assert within(m, Point { x: 100, y: 100 }, 20)
+            widest = std.num.max(widest, (m.x - 100).abs())
+        }
+        assert widest > 5
+    }
+}

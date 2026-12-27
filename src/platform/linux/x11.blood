@@ -1,0 +1,107 @@
+/// The pointer and the global hotkey through X11. Xlib connections are not shared between threads:
+/// the ticker has one for the pointer, the main thread another for the hotkey.
+namespace wigglet.linux
+
+@repr(transparent) @derive(Copy)
+pub struct Display { priv raw: u64 }
+
+/// `XKeyEvent`, padded to more than the 192 bytes of the `XEvent` union.
+@repr(C) @derive(Copy)
+struct XEvent {
+    kind: i32 = 0
+    serial: u64 = 0
+    send_event: i32 = 0
+    display: u64 = 0
+    window: u64 = 0
+    root: u64 = 0
+    subwindow: u64 = 0
+    time: u64 = 0
+    x: i32 = 0
+    y: i32 = 0
+    x_root: i32 = 0
+    y_root: i32 = 0
+    state: u32 = 0
+    keycode: u32 = 0
+    same_screen: i32 = 0
+    rest: [u64; 16] = [0; 16]
+}
+
+@target(os: "linux")
+pub shareable extern service X11 {
+    /// Opens the display named by `$DISPLAY` when `name` is 0.
+    pub fn open_display(name: u64) -> Option<Display> = "XOpenDisplay"
+    pub fn close_display(display: Display) -> i32 = "XCloseDisplay"
+    priv fn flush(display: Display) -> i32 = "XFlush"
+    priv fn root_window(display: Display) -> u64 = "XDefaultRootWindow"
+    priv fn query_pointer(display: Display, window: u64, mut root: u64, mut child: u64, mut root_x: i32, mut root_y: i32, mut x: i32, mut y: i32, mut mask: u32) -> i32 = "XQueryPointer"
+    priv fn fake_motion(display: Display, screen: i32, x: i32, y: i32, delay: u64) -> i32 = "XTestFakeMotionEvent"
+    priv fn keycode(display: Display, keysym: u64) -> u8 = "XKeysymToKeycode"
+    priv fn grab_key(display: Display, keycode: i32, modifiers: u32, window: u64, owner_events: i32, pointer_mode: i32, keyboard_mode: i32) -> i32 = "XGrabKey"
+    priv fn select_input(display: Display, window: u64, mask: i64) -> i32 = "XSelectInput"
+    priv fn pending(display: Display) -> i32 = "XPending"
+    priv fn next_event(display: Display, mut event: XEvent) -> i32 = "XNextEvent"
+    priv fn connection(display: Display) -> i32 = "XConnectionNumber"
+}
+
+const CURRENT_SCREEN: i32 = -1
+
+pub layer Mouse(display: Display): wigglet.MouseMover needs { X11 } {
+    fn position() -> wigglet.Point {
+        let root: u64 = 0
+        let child: u64 = 0
+        let root_x: i32 = 0
+        let root_y: i32 = 0
+        let x: i32 = 0
+        let y: i32 = 0
+        let mask: u32 = 0
+        let window = X11.root_window(display)
+        let found = X11.query_pointer(display, window, mut root, mut child, mut root_x, mut root_y, mut x, mut y, mut mask)
+        if found == 0 { wigglet.Point { x: 0, y: 0 } } else { wigglet.Point { x: root_x, y: root_y } }
+    }
+    fn move_to(target: wigglet.Point) {
+        let _ = X11.fake_motion(display, CURRENT_SCREEN, target.x, target.y, 0)
+        let _ = X11.flush(display)
+    }
+}
+
+const KEY_PRESS: i32 = 2
+const KEY_PRESS_MASK: i64 = 1
+const SHIFT_MASK: u32 = 1
+const LOCK_MASK: u32 = 2
+/// Alt
+const MOD1_MASK: u32 = 8
+/// Num Lock
+const MOD2_MASK: u32 = 16
+const GRAB_MODE_ASYNC: i32 = 1
+/// `XK_j`
+const KEYSYM_J: u64 = 0x6A
+
+/// Alt+Shift+J, grabbed on the root window of its own connection.
+@derive(Copy)
+struct Hotkey { display: Display, keycode: u8 }
+
+/// Grabs the hotkey whatever the state of Caps Lock and Num Lock, which X11 counts as modifiers.
+/// `.None` when the keyboard has no J.
+fn Hotkey.grab(display: Display) -> Option<Hotkey> needs { X11 } {
+    let keycode = X11.keycode(display, KEYSYM_J)
+    if keycode == 0 { return .None }
+    let root = X11.root_window(display)
+    let _ = X11.select_input(display, root, KEY_PRESS_MASK)
+    for locks in [0u32, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
+        let modifiers = SHIFT_MASK | MOD1_MASK | locks
+        let _ = X11.grab_key(display, keycode.to_i32(), modifiers, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC)
+    }
+    let _ = X11.flush(display)
+    .Some(Hotkey { display, keycode })
+}
+
+/// Reads every event that has arrived and returns how often the hotkey was pressed.
+fn Hotkey.presses(h: Hotkey) -> u64 needs { X11 } {
+    let count: u64 = 0
+    while X11.pending(h.display) > 0 {
+        let event = XEvent {}
+        let _ = X11.next_event(h.display, mut event)
+        if event.kind == KEY_PRESS && event.keycode == h.keycode.to_u32() { count += 1 }
+    }
+    count
+}

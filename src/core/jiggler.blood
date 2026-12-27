@@ -1,0 +1,66 @@
+/// The jiggler: the core decision logic of the application.
+///
+/// Strategy: anchor and jitter. While enabled, the cursor vibrates around an anchor instead of
+/// walking randomly, so it stays where the user left it. If the pointer moved between ticks the
+/// user is active: the tick is skipped and the anchor follows them instead of fighting them.
+namespace wigglet
+
+/// The part of the jiggler other threads may change while the ticker runs.
+pub struct JigglerControl {
+    pub state: AppState
+    priv amplitude: std.sync.Atomic<i32>
+}
+
+pub fn JigglerControl.new(amplitude_px: i32) -> JigglerControl {
+    JigglerControl { state: AppState.disabled(), amplitude: std.sync.Atomic.new<i32>(amplitude_px) }
+}
+
+/// Changes the jitter amplitude; the next tick uses it.
+pub fn JigglerControl.set_amplitude(c: JigglerControl, amplitude_px: i32) {
+    c.amplitude.store(amplitude_px, .SeqCst)
+}
+
+/// Flips the state, mirrors it on the tray and returns it.
+pub fn JigglerControl.toggle_with_tray(c: JigglerControl) -> bool needs { TrayController } {
+    let enabled = c.state.toggle()
+    TrayController.set_enabled(enabled)
+    enabled
+}
+
+/// The part only the ticker thread touches.
+pub struct Jiggler {
+    priv gen: Jitter
+    /// Position the cursor stays around while enabled.
+    priv anchor: Option<Point>
+    /// Where our last move left the cursor.
+    priv last_target: Option<Point>
+}
+
+pub fn Jiggler.new(seed: u64) -> Jiggler {
+    Jiggler { gen: Jitter.new(seed), anchor: .None, last_target: .None }
+}
+
+/// One scheduler tick.
+pub fn Jiggler.tick(mut j: Jiggler, control: JigglerControl) needs { MouseMover } {
+    if !control.state.is_enabled() {
+        j.anchor = .None
+        j.last_target = .None
+        return
+    }
+    let pos = MouseMover.position()
+    if j.last_target is .Some(target) {
+        if target != pos {
+            // Someone else moved the pointer since our last tick. Skip this one and re-anchor, so
+            // the jiggling resumes wherever the user settles.
+            j.anchor = .Some(pos)
+            j.last_target = .Some(pos)
+            return
+        }
+    }
+    let base = j.anchor ?? pos
+    let offset = j.gen.next_offset(control.amplitude.load(.SeqCst))
+    let target = Point { x: base.x + offset.x, y: base.y + offset.y }
+    MouseMover.move_to(target)
+    j.anchor = .Some(base)
+    j.last_target = .Some(target)
+}

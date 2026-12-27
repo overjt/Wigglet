@@ -1,0 +1,26 @@
+namespace wigglet.linux
+
+test "the autostart entry follows the checkbox" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        check_autostart(tmp.path())
+    }
+}
+
+fn check_autostart(config_dir: str) needs { std.sys.Fs, std.sys.Process } {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", config_dir)
+        assert !autostart_enabled()
+        assert set_autostart(true)
+        assert autostart_enabled()
+        assert set_autostart(false)
+        assert !autostart_enabled()
+        assert set_autostart(false)
+    }
+}
+
+test "the autostart entry starts the given program" {
+    let expected = "[Desktop Entry]\nType=Application\nName=Wigglet\nExec=/opt/wigglet\nX-GNOME-Autostart-enabled=true\n"
+    assert desktop_entry("/opt/wigglet") == expected
+}

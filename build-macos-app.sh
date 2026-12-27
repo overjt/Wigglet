@@ -1,12 +1,13 @@
 #!/bin/bash
 
-# Script to create a macOS .app bundle for ZigAway
+# Script to create a macOS .app bundle for Wigglet
 
 set -e
 
-APP_NAME="ZigAway"
-VERSION="${ZIGAWAY_VERSION:-dev}"
-BINARY_NAME="zigaway-${VERSION}-darwin-arm64"
+APP_NAME="Wigglet"
+VERSION="${WIGGLET_VERSION:-dev}"
+# The binary to package; build it first with ./build.sh.
+BINARY="${WIGGLET_BINARY:-dist/small/wigglet}"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
@@ -19,12 +20,12 @@ mkdir -p "${MACOS_DIR}"
 mkdir -p "${RESOURCES_DIR}"
 
 # Copy the binary
-if [ ! -f "${BINARY_NAME}" ]; then
-    echo "Error: Binary ${BINARY_NAME} not found. Please build it first."
+if [ ! -f "${BINARY}" ]; then
+    echo "Error: Binary ${BINARY} not found. Please run ./build.sh first."
     exit 1
 fi
 
-cp "${BINARY_NAME}" "${MACOS_DIR}/${APP_NAME}"
+cp "${BINARY}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
 # Create Info.plist
@@ -38,7 +39,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIdentifier</key>
-    <string>com.overjt.zigaway</string>
+    <string>com.overjt.wigglet</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -50,7 +51,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>CFBundleVersion</key>
     <string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>10.13</string>
+    <string>14.4</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -90,5 +91,10 @@ else
     # Fallback: just copy the PNG
     cp src/platform/appicon.png "${RESOURCES_DIR}/AppIcon.icns"
 fi
+
+# Seal the whole bundle. The linker only signs the bare binary, and macOS ties
+# the Accessibility grant and the login item to a valid bundle signature.
+codesign --force --sign - "${APP_BUNDLE}"
+codesign --verify --strict "${APP_BUNDLE}"
 
 echo "✅ macOS .app bundle created at ${APP_BUNDLE}"

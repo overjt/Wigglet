@@ -1,0 +1,206 @@
+/// The running application: the state its threads share, the ticker and update loops, and what
+/// each menu item, hotkey and settings control does. It reaches the operating system only through
+/// services, so all of it runs in tests.
+namespace wigglet
+
+/// Delay before the first automatic update check, so startup stays snappy.
+const UPDATE_STARTUP_DELAY_MS: u64 = 3_000
+/// How long "Up to date" and "Update check failed" stay in the tray menu.
+const TRANSIENT_NOTICE_MS: u64 = 6_000
+/// The update thread sleeps in slices of this size, so it notices manual checks and shutdown.
+const UPDATE_WAIT_SLICE_MS: u64 = 250
+const MS_PER_HOUR: u64 = 3_600_000
+/// The longest status line, in bytes, that still names the release.
+const MAX_STATUS_LEN: u64 = 95
+
+/// State shared by the UI thread, the ticker and the update thread.
+pub struct App {
+    pub control: JigglerControl
+    priv interval_ms: std.sync.Atomic<u64>
+    priv running: std.sync.Atomic<bool>
+    /// Set once startup is complete; the hotkey does nothing before that.
+    priv wired: std.sync.Atomic<bool>
+    /// Set by "Check for Updates" and "Check Now", consumed by the update thread.
+    priv manual_check: std.sync.Atomic<bool>
+    priv ticker_stopped: std.sync.WaitFlag
+    priv settings: SettingsCell
+    priv settings_dir: Option<str>
+}
+
+/// An application that keeps its settings in `settings_dir`, or nowhere for `.None`.
+pub fn App.new(settings: Settings, move settings_dir: Option<str>) -> App {
+    App {
+        control: JigglerControl.new(settings.amplitude_px)
+        interval_ms: std.sync.Atomic.new<u64>(settings.interval_ms)
+        running: std.sync.Atomic.new<bool>(true)
+        wired: std.sync.Atomic.new<bool>(false)
+        manual_check: std.sync.Atomic.new<bool>(false)
+        ticker_stopped: std.sync.WaitFlag.new()
+        settings: SettingsCell.new(settings)
+        settings_dir: move settings_dir
+    }
+}
+
+/// Completes startup: the hotkey works from here on, and the jiggler starts if the settings say so.
+pub fn App.start(a: App) needs { TrayController } {
+    a.wired.store(true, .SeqCst)
+    if a.settings().start_enabled {
+        a.control.state.set_enabled(true)
+        TrayController.set_enabled(true)
+    }
+}
+
+/// A snapshot of the current settings.
+pub fn App.settings(a: App) -> Settings { a.settings.load() }
+
+/// Clamps `settings`, puts them into effect at once and saves them. Saving is best effort: the
+/// settings apply to this run even when it returns false because they could not be kept.
+pub fn App.apply_settings(a: App, settings: Settings) -> bool needs { std.sys.Fs } {
+    let s = settings.clamped()
+    a.interval_ms.store(s.interval_ms, .SeqCst)
+    a.control.set_amplitude(s.amplitude_px)
+    a.settings.store(s)
+    let .Some(dir) = a.settings_dir else { return false }
+    (try s.save(dir)).is_ok()
+}
+
+/// The hotkey and the Toggle menu item.
+pub fn App.toggle(a: App) needs { TrayController } {
+    if a.wired.load(.SeqCst) { let _ = a.control.toggle_with_tray() }
+}
+
+pub fn App.request_update_check(a: App) { a.manual_check.store(true, .SeqCst) }
+
+/// Tells every loop to end.
+pub fn App.stop(a: App) {
+    a.running.store(false, .SeqCst)
+    a.wired.store(false, .SeqCst)
+}
+
+/// [[App.stop]], then waits for the ticker, so the cursor no longer moves once this returns.
+pub fn App.quit(a: App) {
+    a.stop()
+    let _ = a.ticker_stopped.wait_cancel(.None)
+}
+
+pub fn App.is_running(a: App) -> bool { a.running.load(.SeqCst) }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+fn sleep_ms(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+/// The deadlines of the ticker: fixed multiples of the interval, so the time a tick takes never
+/// accumulates as drift.
+@derive(Copy)
+pub struct Schedule { priv next_ms: u64 }
+
+pub fn Schedule.start() -> Schedule needs { std.sys.Clock } { Schedule { next_ms: now_ms() } }
+
+/// Sleeps until the next deadline, one interval after the last. If that is already past, as after
+/// a system sleep, it returns at once and counts from now.
+pub fn Schedule.wait(mut s: Schedule, interval_ms: u64) needs { std.sys.Clock } {
+    s.next_ms += interval_ms
+    let now = now_ms()
+    if s.next_ms <= now { s.next_ms = now } else { sleep_ms(s.next_ms - now) }
+}
+
+/// Runs the jiggler until [[App.stop]].
+pub fn App.run_ticker(a: App, seed: u64) needs { MouseMover, std.sys.Clock } {
+    let jiggler = Jiggler.new(seed)
+    let schedule = Schedule.start()
+    while a.is_running() {
+        schedule.wait(a.interval_ms.load(.SeqCst))
+        if !a.is_running() { break }
+        jiggler.tick(a.control)
+    }
+    a.ticker_stopped.notify_all()
+}
+
+/// Checks for updates after a short delay, then at the configured interval and on demand, until
+/// [[App.stop]].
+pub fn App.run_updates(a: App, version: str) needs { HttpClient, UpdateDisplay, std.sys.Clock } {
+    let waited: u64 = 0
+    while waited < UPDATE_STARTUP_DELAY_MS && a.is_running() {
+        sleep_ms(UPDATE_WAIT_SLICE_MS)
+        waited += UPDATE_WAIT_SLICE_MS
+    }
+    while a.is_running() {
+        let manual = a.manual_check.swap(false, .SeqCst)
+        let s = a.settings()
+        if manual || s.check_updates { a.check_for_updates(version, manual) }
+        a.wait_for_manual_check(s.check_interval_hours.to_u64() * MS_PER_HOUR)
+    }
+}
+
+/// Sleeps for `ms`, less if the user asks for a check or the application stops.
+fn App.wait_for_manual_check(a: App, ms: u64) needs { std.sys.Clock } {
+    let slept: u64 = 0
+    while slept < ms && a.is_running() {
+        sleep_ms(UPDATE_WAIT_SLICE_MS)
+        slept += UPDATE_WAIT_SLICE_MS
+        if a.manual_check.load(.SeqCst) { return }
+    }
+}
+
+/// Performs one check and shows its outcome. A new version stays in the menu until the
+/// application restarts; everything else is shown only for a manual check, and only for a while.
+fn App.check_for_updates(a: App, version: str, manual: bool) needs { HttpClient, UpdateDisplay, std.sys.Clock } {
+    let result = try fetch_latest_release(version)
+    if result is .Ok(found) {
+        if found is .UpdateAvailable(release) {
+            UpdateDisplay.set_notice(.Some(wigglet.config.new_version_notice(release.tag)))
+            let status = "New version ${release.tag} available"
+            UpdateDisplay.set_status(if status.len() > MAX_STATUS_LEN { .None } else { .Some(status) })
+            return
+        }
+    }
+    if !manual { return }
+    if result.is_ok() {
+        UpdateDisplay.set_notice(.Some(wigglet.config.NOTICE_UP_TO_DATE.clone()))
+        UpdateDisplay.set_status(.Some(wigglet.config.STATUS_UP_TO_DATE.clone()))
+    } else {
+        UpdateDisplay.set_notice(.Some(wigglet.config.NOTICE_CHECK_FAILED.clone()))
+        UpdateDisplay.set_status(.Some(wigglet.config.NOTICE_CHECK_FAILED.clone()))
+    }
+    a.wait_for_manual_check(TRANSIENT_NOTICE_MS)
+    // A check requested meanwhile shows its own notice; don't hide that one.
+    if a.is_running() && !a.manual_check.load(.SeqCst) { UpdateDisplay.set_notice(.None) }
+}
+
+/// Why a back end could not start.
+@derive(Copy, Eq, Show)
+pub enum StartupError {
+    // macOS
+    CocoaUnavailable
+    EventHandlerInstallFailed
+    HotkeyRegisterFailed
+    // Linux
+    X11OpenDisplayFailed
+    IconWriteFailed
+    AppIndicatorInitFailed
+    GtkMenuFailed
+    // Windows
+    GetModuleHandleFailed
+    RegisterClassFailed
+    CreateIconFailed
+    CreatePopupMenuFailed
+    AppendMenuFailed
+    CreateWindowFailed
+    ShellNotifyIconFailed
+    RegisterHotKeyFailed
+}
+
+/// Runs the ticker and the update loop in the background while `event_loop` runs the interface on
+/// the calling thread. Returns once all three have ended.
+pub fn App.run(a: App, seed: u64, event_loop: () -> ())
+    needs { MouseMover, TrayController, UpdateDisplay, HttpClient, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let ticker = fork { a.run_ticker(seed) }
+        let updates = fork { a.run_updates(BUILD_VERSION) }
+        a.start()
+        event_loop()
+        a.stop()
+        std.tasks.Task.join_ok(move ticker)
+        std.tasks.Task.join_ok(move updates)
+    }
+}

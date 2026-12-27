@@ -1,0 +1,65 @@
+/// The GTK 3, GLib and Ayatana AppIndicator calls behind the tray and the settings window.
+/// Declarations only; all of them belong to the main thread, except `idle_add`.
+namespace wigglet.linux
+
+/// Any GObject: widgets, menus, the indicator, CSS providers.
+@repr(transparent) @derive(Copy)
+struct Widget { priv raw: u64 }
+
+@target(os: "linux")
+pub shareable extern service Gtk {
+    priv fn init(argc: u64, argv: u64) = "gtk_init"
+    priv fn main_loop() = "gtk_main"
+    priv fn quit() = "gtk_main_quit"
+    priv fn idle_add(priority: i32, run: std.ffi.CFn<fn(u64) -> i32>, data: u64, notify: u64) -> u32 = "g_idle_add_full"
+    priv fn watch_fd(fd: i32, condition: u32, run: std.ffi.CFn<fn(i32, u32, u64) -> i32>, data: u64) -> u32 = "g_unix_fd_add"
+    priv fn connect(object: Widget, signal: std.ffi.CStr, handler: std.ffi.CFn<fn(u64, u64) -> ()>, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+
+    priv fn show(widget: Widget) = "gtk_widget_show"
+    priv fn show_all(widget: Widget) = "gtk_widget_show_all"
+    priv fn hide(widget: Widget) = "gtk_widget_hide"
+    priv fn add(container: Widget, child: Widget) = "gtk_container_add"
+    priv fn set_margin_start(widget: Widget, margin: i32) = "gtk_widget_set_margin_start"
+    priv fn set_margin_end(widget: Widget, margin: i32) = "gtk_widget_set_margin_end"
+    priv fn set_margin_top(widget: Widget, margin: i32) = "gtk_widget_set_margin_top"
+    priv fn set_margin_bottom(widget: Widget, margin: i32) = "gtk_widget_set_margin_bottom"
+
+    priv fn menu() -> Option<Widget> = "gtk_menu_new"
+    priv fn menu_item(@ptr label: [u8]) -> Option<Widget> = "gtk_menu_item_new_with_label"
+    priv fn set_menu_label(item: Widget, @ptr label: [u8]) = "gtk_menu_item_set_label"
+    priv fn menu_separator() -> Option<Widget> = "gtk_separator_menu_item_new"
+    priv fn append(menu: Widget, item: Widget) = "gtk_menu_shell_append"
+
+    priv fn window(kind: i32) -> Widget = "gtk_window_new"
+    priv fn set_title(window: Widget, @ptr title: [u8]) = "gtk_window_set_title"
+    priv fn set_default_size(window: Widget, width: i32, height: i32) = "gtk_window_set_default_size"
+    priv fn present(window: Widget) = "gtk_window_present"
+    priv fn row(orientation: i32, spacing: i32) -> Widget = "gtk_box_new"
+    priv fn label(@ptr text: [u8]) -> Widget = "gtk_label_new"
+    priv fn set_text(label: Widget, @ptr text: [u8]) = "gtk_label_set_text"
+    priv fn set_markup(label: Widget, @ptr markup: [u8]) = "gtk_label_set_markup"
+    priv fn separator(orientation: i32) -> Widget = "gtk_separator_new"
+    priv fn scale(orientation: i32, min: f64, max: f64, step: f64) -> Widget = "gtk_scale_new_with_range"
+    priv fn set_value_position(scale: Widget, position: i32) = "gtk_scale_set_value_pos"
+    priv fn set_value(range: Widget, value: f64) = "gtk_range_set_value"
+    priv fn value(range: Widget) -> f64 = "gtk_range_get_value"
+    priv fn checkbox(@ptr label: [u8]) -> Widget = "gtk_check_button_new_with_label"
+    priv fn is_active(toggle: Widget) -> i32 = "gtk_toggle_button_get_active"
+    priv fn set_active(toggle: Widget, active: i32) = "gtk_toggle_button_set_active"
+    priv fn combo() -> Widget = "gtk_combo_box_text_new"
+    priv fn add_choice(combo: Widget, @ptr text: [u8]) = "gtk_combo_box_text_append_text"
+    priv fn choice(combo: Widget) -> i32 = "gtk_combo_box_get_active"
+    priv fn set_choice(combo: Widget, index: i32) = "gtk_combo_box_set_active"
+    priv fn button(@ptr label: [u8]) -> Widget = "gtk_button_new_with_label"
+
+    priv fn css_provider() -> Widget = "gtk_css_provider_new"
+    priv fn load_css(provider: Widget, css: [u8], error: u64) -> i32 = "gtk_css_provider_load_from_data"
+    priv fn default_screen() -> Option<Widget> = "gdk_screen_get_default"
+    priv fn add_provider(screen: Widget, provider: Widget, priority: u32) = "gtk_style_context_add_provider_for_screen"
+
+    priv fn indicator(id: std.ffi.CStr, @ptr icon: [u8], category: i32) -> Option<Widget> = "app_indicator_new"
+    priv fn set_status(indicator: Widget, status: i32) = "app_indicator_set_status"
+    priv fn set_icon(indicator: Widget, @ptr icon: [u8], @ptr description: [u8]) = "app_indicator_set_icon_full"
+    priv fn set_indicator_title(indicator: Widget, @ptr title: [u8]) = "app_indicator_set_title"
+    priv fn set_menu(indicator: Widget, menu: Widget) = "app_indicator_set_menu"
+}

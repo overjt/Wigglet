@@ -1,80 +1,78 @@
-# ZigAway Development Guide
+# Wigglet Development Guide
 
 ## Project Overview
 
-ZigAway is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written entirely in Zig 0.16.
+Wigglet is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written entirely in [Blood](https://github.com/anomalyco/blood) 0.0.24, with no C code and no package dependencies.
 
 ## Architecture
 
 ```
+package.blood                 # Toolchain pin, foreign symbols and link libraries per OS
 src/
-├── main.zig              # Entry point: wiring, ticker + update threads, settings host
-├── core_tests.zig        # Test aggregator for the pure-core suite
+├── main.blood                # `wigglet`: command line, settings, choice of back end
+├── app.blood                 # Running application: shared state, ticker + update loops, actions
+├── version.blood             # BUILD_VERSION; build.sh replaces it in a staged copy
 ├── core/
-│   ├── config.zig        # Intervals, deltas, UI strings
-│   ├── settings.zig      # Persistent settings: JSON round-trip, per-OS config dir
-│   ├── updater.zig       # GitHub Releases check: semver compare, JSON parse, HTTPS fetch
-│   ├── jitter.zig        # Seeded random ±N px offset generator
-│   ├── app_state.zig     # Thread-safe enabled flag (atomic)
-│   └── jiggler.zig       # Decision logic: tick + toggle-with-tray-sync, live amplitude
+│   ├── config.blood          # Intervals, deltas, UI strings, command-line parsing
+│   ├── integers.blood        # Command-line integer syntax
+│   ├── settings.blood        # Persistent settings: JSON round-trip, per-OS config dir
+│   ├── updater.blood         # GitHub Releases check: version compare, JSON parse, HttpClient
+│   ├── jitter.blood          # Seeded random ±N px offset generator (xoshiro256++)
+│   ├── app_state.blood       # Thread-safe enabled flag (atomic)
+│   └── jiggler.blood         # Decision logic: tick + toggle with tray sync, live amplitude
 ├── platform/
-│   ├── types.zig         # MouseMover / TrayController / MenuNotice / SettingsHost vtables
-│   ├── macos.zig         # ObjC runtime tray, Carbon hotkey, CGEvent mouse
-│   ├── macos_settings.zig# NSWindow settings UI via ObjC runtime, SMAppService autostart
-│   ├── windows.zig       # Win32 tray, RegisterHotKey, SendInput
-│   ├── windows_settings.zig # Dark Win32 settings UI, HKCU Run autostart
-│   ├── linux.zig         # X11/XTest mouse+hotkey, libayatana-appindicator tray
-│   └── linux_settings.zig# GTK3 settings window, autostart .desktop
-└── tests/
-    └── mocks.zig         # Recording mocks used by unit tests
-src/platform/iconon.png   # Menu bar template image (enabled): black mouse glyph, 36x36
-src/platform/iconoff.png  # Menu bar template image (disabled): same glyph at 45% alpha
+│   ├── services.blood        # MouseMover / TrayController / UpdateDisplay / MainThread services
+│   ├── icons.blood           # Generated from the PNGs by tools/embed-icons.sh
+│   ├── macos/                # AppKit tray and settings, Carbon hotkey, CGEvent mouse, NSURLSession
+│   ├── linux/                # X11 mouse and hotkey, AppIndicator tray, GTK3 settings, libcurl
+│   └── windows/              # Win32 tray, hotkey, mouse, settings and registry, WinHTTP
+├── bench/main.blood          # `wigglet-bench`: times parts of the real application
+└── tests/                    # Recording layers used by unit tests
 ```
 
-Icon notes: `src/platform/` also holds `iconon-white.png`/`iconoff-white.png` (white variants for Windows/Linux tray bars) and `appicon.png` (blue, used by `build-macos-app.sh` for the .app/.icns bundle icon). macOS loads the black pair as NSImage template images (`setTemplate:YES`, 18pt) so they adapt to light/dark menu bars automatically. Regenerate all five with the Python generator script if the glyph changes.
+Unit tests sit beside the code they test, in `*_tests.blood`.
 
-**Core/platform split**: All decision logic lives in `core/` and is unit-tested headless (`zig build test`) using recording mocks. Platform modules are thin syscall adapters implementing the vtables in `platform/types.zig` plus a `Platform` struct exposing `init`/`run`/`deinit`.
+Icon notes: `src/platform/iconon.png` and `iconoff.png` are the macOS menu bar template images (black glyph, 36x36, the disabled one at 45% alpha); `iconon-white.png`/`iconoff-white.png` are the white variants for Windows/Linux tray bars; `appicon.png` (blue) is used by `build-macos-app.sh` for the bundle icon. Blood cannot embed files, so run `tools/embed-icons.sh` after changing a tray icon.
 
-**Jiggler strategy**: anchor + jitter. `MouseMover` exposes `getPos`/`moveTo` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options: persisted `settings.json` (see `core/settings.zig`), overridable per-run via CLI `--interval <ms>`, `--amplitude <px>`; the settings window applies changes live through atomics (interval) and `Jiggler.setAmplitude`.
+**Core/platform split**: All decision logic lives in `core/` and `app.blood` and reaches the operating system only through services, so `blood test` covers it headless with recording layers. Each back end is a set of layers for those services plus a `run` function.
 
-**Update checks**: `core/updater.zig` fetches the GitHub "latest release" API over HTTPS (`std.http.Client` + system root certs) on a background thread started in `main.zig` (startup delay, then every `check_interval_hours`; manual "Check for Updates..." pokes the same thread). A newer tag surfaces as a hidden-by-default tray menu row (`MenuNotice` vtable) that opens the releases page; nothing is ever downloaded or installed automatically. Users can disable automatic checks from the settings window (`check_updates` in settings.json; manual checks always work).
+**Jiggler strategy**: anchor + jitter. `MouseMover` exposes `position`/`move_to` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options: persisted `settings.json`, overridable per run via `--interval <ms>`, `--amplitude <px>`; the settings window applies changes live through atomics.
 
-**Platform contract** (each `platform/<os>.zig`):
-- `Platform.init(opts)` — creates tray + mouse mover, registers the global hotkey wired to `opts.on_toggle`
-- `Platform.run()` — blocks the main thread in the OS event loop until Quit
-- Quit menu item invokes `opts.on_quit` before terminating the loop
-- Tray implementations marshal icon updates onto their own UI thread where required
+**Update checks**: `core/updater.blood` asks the GitHub "latest release" API through the `HttpClient` service. Each back end implements it with the operating system's HTTPS stack, which verifies certificates; do not switch to Blood's own TLS. The checks run in `App.run_updates` (startup delay, then every `check_interval_hours`; "Check for Updates..." pokes the same loop). A newer tag surfaces as a hidden-by-default tray menu row that opens the releases page; nothing is ever downloaded or installed automatically.
 
-**No @cImport anywhere**: all foreign functions are declared manually as externs, so cross-compilation only requires link libraries, not SDK headers (except Linux linking needs the `.so` files installed).
+**Platform contract** (each `platform/<os>/ui.blood`):
+- `run(app, seed)` creates the tray, registers the hotkey, provides the service layers and calls `App.run` with the OS event loop, which blocks the main thread until Quit
+- Quit calls `App.quit`, which waits for the ticker, before the loop ends
+- The `MainThread` layer is the only way other threads reach the interface; `PostedUi` builds the tray and update displays on it
 
-**State management**: single atomic bool in `AppState`; hotkey and menu both call `Jiggler.toggleWithTraySync()`.
+**Callbacks**: foreign callbacks are `@c_fn` functions. They find the interface through the id of a `std.hot` box, which the OS hands back to them as their context pointer. Copy what you need out of the box before calling the OS, because such a call can run another callback. Every `@c_fn` and `extern service` needs `@target(os: ...)`, or it is compiled for the other systems too.
 
-**Mouse movement**: when enabled, every 100 ms the pointer moves by an independent uniform offset in [-5, +5] px per axis (imperceptible but resets idle timers).
+**Foreign functions**: all are declared by hand in `extern service`s, and every symbol, selector and class must be listed in `package.blood`.
 
 ## Build & Test
 
 ```bash
-zig build test          # 11 headless unit tests
-zig build               # native debug
-zig build -Doptimize=ReleaseSmall
-zig build -Dtarget=x86_64-windows-gnu   # cross-compile from any host
+blood check             # types, effects, ownership
+blood lint              # must report 0 findings
+blood test              # headless unit tests
+./build.sh              # dist/speed and dist/small, both programs
 ```
 
 ## CI/CD
 
 `.github/workflows/main.yml`:
-- Ubuntu runner: tests + Linux x86_64 build + Windows x86_64 cross-build (no MinGW; Zig bundles it)
-- macOS 14 runner: tests + native arm64 build, .app bundle and DMG installer
-- Automatic GitHub release on push to master
+- Ubuntu, Windows and macOS 15 runners each check, test and build natively
+- The macOS runner also builds the .app bundle and DMG installer
+- Pushing a `v*.*.*` tag publishes a GitHub release
 
 ## Platform Notes
 
-- **macOS**: tray built via the Objective-C runtime directly (`objc_msgSend`, runtime class created with `objc_allocateClassPair`); hotkey uses Carbon `RegisterEventHotKey` (no accessibility permission needed); movement posts CG mouse events.
-- **Windows**: hidden window owns the tray icon (`Shell_NotifyIconW`), menu on click, `RegisterHotKey(Alt+Shift+J)`, `SendInput` relative moves, GUI subsystem (no console).
-- **Linux**: X11 `XGrabKey` hotkey + `XTestFakeMotionEvent` movement; tray via `libayatana-appindicator3` (icons extracted from embedded PNGs to a temp dir). Wayland is not supported (no global hooks).
+- **macOS**: Objective-C messages are typed `@objc` declarations; handler classes are created at run time with `objc_allocateClassPair`. The hotkey uses Carbon `RegisterEventHotKey` (no accessibility permission needed); movement posts CG mouse events, which need the Accessibility grant.
+- **Windows**: a hidden window owns the tray icon (`Shell_NotifyIconW`), menu on click, `RegisterHotKey(Alt+Shift+J)`, `SetCursorPos` moves, GUI subsystem (no console).
+- **Linux**: X11 `XGrabKey` hotkey, watched by the GTK main loop, and `XTestFakeMotionEvent` movement; tray via `libayatana-appindicator3` (icons written to the runtime directory). Wayland is not supported (no global hooks).
 
 ## Gotchas
 
-- **No GUI tests in CI**: display servers cannot run headless; platform glue is verified by compilation per target plus manual smoke testing.
+- **No GUI tests in CI**: platform glue is verified by compilation per target plus manual smoke testing.
 - **macOS signing**: unsigned builds may trigger Gatekeeper warnings.
 - **Global keyboard hooks**: may require elevated permissions on some systems (X11 compositors vary).

@@ -1,0 +1,49 @@
+/// Decimal integers as the original application accepted them, on the command line, in
+/// `settings.json` and in release tags: an optional sign, then digits that may be grouped with
+/// single or repeated inner underscores (`1_000`).
+namespace wigglet.integers
+
+@derive(Copy)
+struct Decimal { negative: bool, magnitude: u64 }
+
+fn parse_decimal(text: [u8]) -> Option<Decimal> {
+    let i: u64 = 0
+    let negative = false
+    if text.len() > 0 && (text[0] == '-' || text[0] == '+') {
+        negative = text[0] == '-'
+        i = 1
+    }
+    if i >= text.len() || text[i] == '_' || text[text.len() - 1] == '_' { return .None }
+    let magnitude: u64 = 0
+    while i < text.len() {
+        let b = text[i]
+        i += 1
+        if b == '_' { continue }
+        if b < '0' || b > '9' { return .None }
+        let digit = (b - '0').to_u64()
+        if magnitude > (std.u64.MAX - digit) / 10 { return .None }
+        magnitude = magnitude * 10 + digit
+    }
+    .Some(Decimal { negative, magnitude })
+}
+
+pub fn parse_u64(text: [u8]) -> Option<u64> {
+    let .Some(d) = parse_decimal(text) else { return .None }
+    if d.negative && d.magnitude != 0 { .None } else { .Some(d.magnitude) }
+}
+
+pub fn parse_u32(text: [u8]) -> Option<u32> {
+    let .Some(n) = parse_u64(text) else { return .None }
+    if n > std.u32.MAX.to_u64() { .None } else { .Some(n.to_u32()) }
+}
+
+pub fn parse_i32(text: [u8]) -> Option<i32> {
+    let .Some(d) = parse_decimal(text) else { return .None }
+    if d.negative {
+        if d.magnitude > 2147483648 { .None } else { .Some((0 - d.magnitude.to_i64()).to_i32()) }
+    } else if d.magnitude > 2147483647 {
+        .None
+    } else {
+        .Some(d.magnitude.to_i32())
+    }
+}

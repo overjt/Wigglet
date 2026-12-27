@@ -1,8 +1,8 @@
-# ZigAway
+# Wigglet
 
-[![Build and Release](https://github.com/overjt/ZigAway/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/ZigAway/releases)
+[![Build and Release](https://github.com/overjt/Wigglet/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/Wigglet/releases)
 
-ZigAway is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written in Zig.
+Wigglet is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written in [Blood](https://github.com/anomalyco/blood).
 
 ## Features
 
@@ -17,50 +17,56 @@ ZigAway is a cross-platform system tray application that prevents screen savers 
 
 ### macOS
 
-Download the **ZigAway-Installer.dmg** from the [latest release](https://github.com/overjt/ZigAway/releases/latest):
+Requires macOS 14.4 or newer on Apple Silicon.
+
+Download the **Wigglet-Installer.dmg** from the [latest release](https://github.com/overjt/Wigglet/releases/latest):
 
 1. Open the DMG file
-2. Drag the ZigAway icon to the Applications folder
-3. Launch ZigAway from your Applications folder
+2. Drag the Wigglet icon to the Applications folder
+3. Launch Wigglet from your Applications folder
 4. The app will appear in your system tray
 
-> **First launch warning?** ZigAway is not signed with an Apple Developer ID
+> **First launch warning?** Wigglet is not signed with an Apple Developer ID
 > certificate, so recent macOS versions may show a misleading
-> *"ZigAway is damaged and can't be opened"* alert (Gatekeeper quarantine).
+> *"Wigglet is damaged and can't be opened"* alert (Gatekeeper quarantine).
 > The app is fine — remove the quarantine flag with:
 >
 > ```bash
-> xattr -dr com.apple.quarantine /Applications/ZigAway.app
+> xattr -dr com.apple.quarantine /Applications/Wigglet.app
 > ```
 >
 > If you prefer no warning at all, build from source (see below): a binary
 > compiled on your own machine is not quarantined.
 
-**Accessibility permission (required)**: moving the cursor needs macOS
-Accessibility control. On first launch ZigAway asks the system to prompt you;
-grant it under **System Settings → Privacy & Security → Accessibility**.
-Without it, everything works except the cursor won't move (macOS drops the
-events silently). Since builds are ad-hoc signed, re-grant after each update
-if the toggle stops working.
+**Permission to move the cursor (required)**: without it everything works
+except the cursor, because macOS drops the movements silently. Wigglet asks for
+it at startup; grant it under **System Settings → Privacy & Security**:
+
+- macOS 27.3 and later: **System & App Protection Override**. Add Wigglet and
+  let it control your entire Mac.
+- Earlier versions: **Accessibility**. Turn Wigglet on.
+
+Since builds are ad-hoc signed, grant it again after each update: remove
+Wigglet from the list and add it back.
 
 ### Linux
 
-Download the **zigaway-linux-amd64** binary from the [latest release](https://github.com/overjt/ZigAway/releases/latest):
+Download the **wigglet-linux-amd64** binary from the [latest release](https://github.com/overjt/Wigglet/releases/latest):
 
 ```bash
-chmod +x zigaway-linux-amd64
-./zigaway-linux-amd64
+chmod +x wigglet-linux-amd64
+./wigglet-linux-amd64
 ```
 
-Requires X11 and GTK3/libayatana-appindicator at runtime (`libx11-6`, `libxtst6`, `libgtk-3-0`, `gir1.2-ayatanaappindicator3-0.1` or equivalents).
+Requires X11, GTK3, libayatana-appindicator and libcurl at runtime (`libx11-6`, `libxtst6`, `libgtk-3-0`, `libayatana-appindicator3-1`, `libcurl4` or equivalents).
 
 ### Windows
 
-Download the **zigaway-windows-amd64.exe** from the [latest release](https://github.com/overjt/ZigAway/releases/latest) and run it.
+Download the **wigglet-windows-amd64.exe** from the [latest release](https://github.com/overjt/Wigglet/releases/latest) and run it.
 
 ## Usage
 
-Once running, ZigAway appears in your system tray:
+Once running, Wigglet appears in your system tray:
 
 - Click the tray icon to open the menu, then "Toggle" to enable/disable jiggling
 - Use the keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere) to toggle
@@ -87,9 +93,9 @@ changes apply immediately and persist to a JSON file:
 
 Settings file locations:
 
-- macOS: `~/Library/Application Support/ZigAway/settings.json`
-- Linux: `$XDG_CONFIG_HOME/zigaway/settings.json` (or `~/.config/zigaway/`)
-- Windows: `%APPDATA%\ZigAway\settings.json`
+- macOS: `~/Library/Application Support/Wigglet/settings.json`
+- Linux: `$XDG_CONFIG_HOME/wigglet/settings.json` (or `~/.config/wigglet/`)
+- Windows: `%APPDATA%\Wigglet\settings.json`
 
 The `--interval` and `--amplitude` CLI flags still work and override the file
 for that single run. A missing or corrupt settings file falls back to
@@ -97,7 +103,7 @@ defaults, so a bad hand-edit can never break startup.
 
 ### Update checks
 
-ZigAway checks `https://api.github.com/repos/overjt/ZigAway/releases/latest`
+Wigglet checks `https://api.github.com/repos/overjt/Wigglet/releases/latest`
 once at startup (after a short delay) and then periodically, comparing the
 latest release tag against the running version. Nothing is ever downloaded
 or installed automatically — a newer release only surfaces a menu row that
@@ -109,7 +115,7 @@ the settings window (or set `"check_updates": false` in the settings file).
 
 ## Versioning
 
-ZigAway follows [Semantic Versioning](https://semver.org/) with `v`-prefixed
+Wigglet follows [Semantic Versioning](https://semver.org/) with `v`-prefixed
 Git tags (`v1.2.3`). Every push to `master` and every PR runs CI (tests +
 builds), but a GitHub release is only published when a version tag is pushed:
 
@@ -126,26 +132,33 @@ How to pick the next number:
 
 The release notes are generated automatically from the commits and PRs since
 the previous tag. Release artifacts carry the version in their names
-(`zigaway-1.2.3-linux-amd64`, `ZigAway-1.2.3-Installer.dmg`, ...), and the
-binary reports it via `zigaway --version`.
+(`wigglet-1.2.3-linux-amd64`, `Wigglet-1.2.3-Installer.dmg`, ...), and the
+binary reports it via `wigglet --version`.
 
 ## Building from Source
 
-Requirements: [Zig 0.16.0](https://ziglang.org/download/).
+Requirements: [Blood 0.0.24](https://github.com/anomalyco/blood) (its installer sets it up, and
+`package.blood` pins the version) and Clang; on macOS, the Xcode Command Line Tools.
 
 ```bash
-# Core unit tests (headless, runs on any host)
-zig build test
+# Core unit tests (headless, run on any host)
+blood test
 
-# Native build
-zig build -Doptimize=ReleaseSmall
+# Release builds: optimized for speed in dist/speed, for size in dist/small
+./build.sh
 
-# Cross-compilation examples
-zig build -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu
-zig build -Doptimize=ReleaseSmall -Dtarget=x86_64-linux-gnu   # needs X11/GTK dev libs when linking
+# Only the small application, with a version number
+WIGGLET_VERSION=1.2.3 ./build.sh small wigglet
+
+# macOS bundle and installer, from dist/small/wigglet
+WIGGLET_VERSION=1.2.3 ./build-macos-app.sh
+WIGGLET_VERSION=1.2.3 ./build-macos-dmg.sh
 ```
 
-Linux builds additionally need `libx11-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev`.
+Linux builds additionally need `libx11-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev
+libcurl4-openssl-dev`. Windows builds need LLVM and the Visual Studio Build Tools with a Windows SDK;
+run `build.sh` from Git Bash. `BLOOD_TARGET=linux-x64 ./build.sh` cross-compiles, given a sysroot of
+the target.
 
 ## Development
 

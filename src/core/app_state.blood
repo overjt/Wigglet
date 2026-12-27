@@ -1,0 +1,22 @@
+/// The thread-safe enabled flag.
+namespace wigglet
+
+pub struct AppState { priv enabled: std.sync.Atomic<bool> }
+
+pub fn AppState.disabled() -> AppState {
+    AppState { enabled: std.sync.Atomic.new<bool>(false) }
+}
+
+pub fn AppState.is_enabled(s: AppState) -> bool { s.enabled.load(.SeqCst) }
+
+pub fn AppState.set_enabled(s: AppState, value: bool) { s.enabled.store(value, .SeqCst) }
+
+/// Atomically flips the flag and returns the new state, so concurrent toggles (hotkey thread and
+/// menu thread) are never lost.
+pub fn AppState.toggle(s: AppState) -> bool {
+    loop {
+        let current = s.enabled.load(.SeqCst)
+        let (_, swapped) = s.enabled.compare_exchange(current, !current, .SeqCst, .SeqCst)
+        if swapped { return !current }
+    }
+}

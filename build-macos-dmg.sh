@@ -1,16 +1,16 @@
 #!/bin/bash
 
-# Script to create a macOS DMG installer for ZigAway
+# Script to create a macOS DMG installer for Wigglet
 # This creates a drag-and-drop installer with a link to /Applications
 
 set -e
 
-APP_NAME="ZigAway"
-VERSION="${ZIGAWAY_VERSION:-dev}"
+APP_NAME="Wigglet"
+VERSION="${WIGGLET_VERSION:-dev}"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
-DMG_NAME="ZigAway-${VERSION}-Installer.dmg"
-DMG_TEMP_NAME="ZigAway-${VERSION}-Installer-temp.dmg"
+DMG_NAME="Wigglet-${VERSION}-Installer.dmg"
+DMG_TEMP_NAME="Wigglet-${VERSION}-Installer-temp.dmg"
 VOLUME_NAME="${APP_NAME}"
 DMG_DIR="${BUILD_DIR}/dmg"
 
