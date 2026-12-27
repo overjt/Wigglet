@@ -2,7 +2,7 @@
 
 [![Build and Release](https://github.com/overjt/Wigglet/actions/workflows/main.yml/badge.svg)](https://github.com/overjt/Wigglet/releases)
 
-Wigglet is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written in [Blood](https://github.com/anomalyco/blood).
+Wigglet is a lightweight mouse jiggler for macOS, Windows and Linux. It keeps your computer awake, preventing sleep, screen lock and screensavers, by making small mouse movements from the menu bar or system tray. Written in [Blood](https://github.com/anomalyco/blood).
 
 ## Features
 
@@ -166,4 +166,4 @@ See the [Development Guide](.github/copilot-instructions.md) for architecture de
 
 ## License
 
-MIT
+[MIT](LICENSE)
