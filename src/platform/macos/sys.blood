@@ -23,6 +23,10 @@ struct CgRect { x: f64, y: f64, width: f64, height: f64 }
 @repr(C) @derive(Copy)
 struct EdgeInsets { top: f64, left: f64, bottom: f64, right: f64 }
 
+/// `NSOperatingSystemVersion`.
+@repr(C) @derive(Copy)
+struct OsVersion { major: i64, minor: i64, patch: i64 }
+
 /// A method implementation. Its C signature must match the type encoding it is added with.
 @repr(transparent) @derive(Copy)
 struct Imp { priv raw: u64 }
@@ -70,6 +74,10 @@ shareable extern service Foundation {
     @objc("numberWithBool:") fn number(cls: Obj, value: bool) -> Obj
     @objc_class("NSDictionary") fn dictionary_class() -> Obj
     @objc("dictionaryWithObject:forKey:") fn dictionary(cls: Obj, value: Obj, key: Obj) -> Obj
+
+    @objc_class("NSProcessInfo") fn process_info_class() -> Obj
+    @objc("processInfo") fn process_info(cls: Obj) -> Obj
+    @objc("operatingSystemVersion") fn os_version(info: Obj) -> OsVersion
 
     @objc_class("NSBundle") fn bundle_class() -> Obj
     @objc("mainBundle") fn main_bundle(cls: Obj) -> Option<Obj>

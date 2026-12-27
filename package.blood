@@ -91,6 +91,11 @@ Package {
             "XSelectInput"
             "XTestFakeMotionEvent"
             // src/platform/macos/app_kit.blood
+            "NSAlert"
+            "addButtonWithTitle:"
+            "runModal"
+            "setInformativeText:"
+            "setMessageText:"
             "NSAppearance"
             "NSApplication"
             "NSBox"
@@ -202,6 +207,9 @@ Package {
             "wigglet_control_changed"
             "wigglet_interval_changed"
             // src/platform/macos/sys.blood
+            "NSProcessInfo"
+            "operatingSystemVersion"
+            "processInfo"
             "NSBundle"
             "NSData"
             "NSDictionary"
@@ -238,6 +246,7 @@ Package {
             "release"
             "sel_registerName"
             // src/platform/macos/ui.blood
+            "CGPreflightPostEventAccess"
             "AXIsProcessTrustedWithOptions"
             "GetApplicationEventTarget"
             "GetEventKind"

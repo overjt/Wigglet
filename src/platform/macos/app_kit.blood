@@ -39,6 +39,12 @@ shareable extern service AppKit {
     @objc("sharedWorkspace") fn workspace(cls: Obj) -> Obj
     @objc("openURL:") fn open_url(workspace: Obj, url: Obj) -> bool
 
+    @objc_class("NSAlert") fn alert_class() -> Obj
+    @objc("setMessageText:") fn set_message(alert: Obj, text: Obj)
+    @objc("setInformativeText:") fn set_details(alert: Obj, text: Obj)
+    @objc("addButtonWithTitle:") fn add_alert_button(alert: Obj, title: Obj) -> Obj
+    @objc("runModal") fn run_alert(alert: Obj) -> i64
+
     @objc_class("NSWindow") fn window_class() -> Obj
     @objc("initWithContentRect:styleMask:backing:defer:")
     fn init_window(raw: Obj, move content: CgRect, style: u64, backing: u64, defer_creation: bool) -> Obj

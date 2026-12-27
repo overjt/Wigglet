@@ -38,12 +38,16 @@ Download the **Wigglet-Installer.dmg** from the [latest release](https://github.
 > If you prefer no warning at all, build from source (see below): a binary
 > compiled on your own machine is not quarantined.
 
-**Accessibility permission (required)**: moving the cursor needs macOS
-Accessibility control. On first launch Wigglet asks the system to prompt you;
-grant it under **System Settings → Privacy & Security → Accessibility**.
-Without it, everything works except the cursor won't move (macOS drops the
-events silently). Since builds are ad-hoc signed, re-grant after each update
-if the toggle stops working.
+**Permission to move the cursor (required)**: without it everything works
+except the cursor, because macOS drops the movements silently. Wigglet asks for
+it at startup; grant it under **System Settings → Privacy & Security**:
+
+- macOS 27.3 and later: **System & App Protection Override**. Add Wigglet and
+  let it control your entire Mac.
+- Earlier versions: **Accessibility**. Turn Wigglet on.
+
+Since builds are ad-hoc signed, grant it again after each update: remove
+Wigglet from the list and add it back.
 
 ### Linux
 

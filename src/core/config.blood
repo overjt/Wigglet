@@ -33,6 +33,10 @@ pub const SETTINGS_CHECK_NOW: str = "Check Now"
 pub const SETTINGS_AUTOSTART: str = "Start at login"
 pub const SETTINGS_START_ENABLED: str = "Start enabled"
 pub const SETTINGS_AUTOSTART_UNAVAILABLE: str = "Start at login (requires an app bundle)"
+pub const PERMISSION_TITLE: str = "Allow Wigglet to move the cursor"
+pub const PERMISSION_DETAILS: str = "macOS blocks it until you give permission. In System Settings, go to Privacy & Security > System & App Protection Override, add Wigglet and let it control your entire Mac."
+pub const PERMISSION_OPEN: str = "Open System Settings"
+pub const PERMISSION_LATER: str = "Not Now"
 
 pub const USAGE: str = """
 Usage: wigglet [options]
