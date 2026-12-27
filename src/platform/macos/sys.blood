@@ -1,0 +1,127 @@
+/// The macOS interfaces this application uses: the Objective-C runtime, AppKit, Foundation,
+/// Carbon hotkeys, CoreGraphics events and libdispatch. Every declaration mirrors its C or
+/// Objective-C prototype; nothing here has logic beyond building strings.
+namespace wigglet.macos
+
+/// An Objective-C object, class or Core Foundation reference. A null one traps, so results that
+/// may be null are `Option<Obj>`.
+@repr(transparent) @derive(Copy)
+pub struct Obj { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+pub struct Sel { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+struct CgPoint { x: f64, y: f64 }
+
+@repr(C) @derive(Copy)
+struct CgSize { width: f64, height: f64 }
+
+@repr(C) @derive(Copy)
+struct CgRect { x: f64, y: f64, width: f64, height: f64 }
+
+@repr(C) @derive(Copy)
+struct EdgeInsets { top: f64, left: f64, bottom: f64, right: f64 }
+
+/// A method implementation. Its C signature must match the type encoding it is added with.
+@repr(transparent) @derive(Copy)
+struct Imp { priv raw: u64 }
+
+fn Imp.of<F>(f: std.ffi.CFn<F>) -> Imp { Imp { raw: f.raw() } }
+
+/// The signature of an AppKit action: receiver, selector, sender.
+const ACTION_TYPES: std.ffi.CStr = c"v@:@"
+
+@derive(Copy)
+struct Method { name: std.ffi.CStr, imp: Imp, types: std.ffi.CStr }
+
+@target(os: "macos")
+shareable extern service Runtime {
+    fn find_class(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
+    fn selector(name: std.ffi.CStr) -> Sel = "sel_registerName"
+    fn allocate_class(superclass: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    fn register_class(cls: Obj) = "objc_registerClassPair"
+    fn add_ivar(cls: Obj, name: std.ffi.CStr, size: u64, log2_align: u8, types: std.ffi.CStr) -> bool = "class_addIvar"
+    fn add_method(cls: Obj, sel: Sel, imp: Imp, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn set_ivar(obj: Obj, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
+    fn get_ivar(obj: Obj, name: std.ffi.CStr, mut value: u64) -> u64 = "object_getInstanceVariable"
+    fn push_pool() -> u64 = "objc_autoreleasePoolPush"
+    fn pop_pool(pool: u64) = "objc_autoreleasePoolPop"
+}
+
+@target(os: "macos")
+shareable extern service Foundation {
+    @objc("alloc") fn alloc(cls: Obj) -> Obj
+    @objc("init") fn init(obj: Obj) -> Obj
+    @objc("release") fn release(obj: Obj)
+    @objc("autorelease") fn autorelease(obj: Obj) -> Obj
+
+    @objc_class("NSObject") fn object_class() -> Obj
+    @objc_class("NSString") fn string_class() -> Obj
+    @objc("initWithBytes:length:encoding:") fn init_string(raw: Obj, bytes: [u8], encoding: u64) -> Option<Obj>
+    @objc("hasSuffix:") fn has_suffix(string: Obj, suffix: Obj) -> bool
+
+    @objc_class("NSData") fn data_class() -> Obj
+    @objc("dataWithBytes:length:") fn data(cls: Obj, bytes: [u8]) -> Obj
+    @objc("length") fn data_len(data: Obj) -> u64
+    @objc("getBytes:length:") fn copy_data(data: Obj, mut into: [u8])
+
+    @objc_class("NSNumber") fn number_class() -> Obj
+    @objc("numberWithBool:") fn number(cls: Obj, value: bool) -> Obj
+    @objc_class("NSDictionary") fn dictionary_class() -> Obj
+    @objc("dictionaryWithObject:forKey:") fn dictionary(cls: Obj, value: Obj, key: Obj) -> Obj
+
+    @objc_class("NSBundle") fn bundle_class() -> Obj
+    @objc("mainBundle") fn main_bundle(cls: Obj) -> Option<Obj>
+    @objc("bundlePath") fn bundle_path(bundle: Obj) -> Option<Obj>
+}
+
+/// The UTF-8 encoding constant of `NSString`.
+const NS_UTF8: u64 = 4
+
+/// An autoreleased `NSString`.
+fn ns(text: str) -> Obj needs { Foundation } {
+    let made = Foundation.init_string(Foundation.alloc(Foundation.string_class()), text, NS_UTF8)
+    // `str` is always valid UTF-8, the only thing this initializer can refuse.
+    let .Some(string) = made else { return Foundation.init(Foundation.alloc(Foundation.string_class())) }
+    Foundation.autorelease(string)
+}
+
+@target(os: "macos")
+shareable extern service Dispatch {
+    @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<u8>
+    fn async_f(queue: std.ffi.Ptr<u8>, ctx: u64, work: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    fn semaphore(value: i64) -> Obj = "dispatch_semaphore_create"
+    fn signal(semaphore: Obj) -> i64 = "dispatch_semaphore_signal"
+    fn wait(semaphore: Obj, timeout: u64) -> i64 = "dispatch_semaphore_wait"
+    fn release(object: Obj) = "dispatch_release"
+}
+
+const DISPATCH_TIME_FOREVER: u64 = std.u64.MAX
+
+/// The one instance variable of our handler classes: the `std.hot` box their methods work on.
+const CONTEXT_IVAR: std.ffi.CStr = c"context"
+
+/// Registers a class named `name` whose objects carry a context, with the given methods.
+fn register_handler(name: std.ffi.CStr, methods: [Method]) -> Option<Obj> needs { Runtime, Foundation } {
+    let .Some(cls) = Runtime.allocate_class(Foundation.object_class(), name, 0) else { return .None }
+    if !Runtime.add_ivar(cls, CONTEXT_IVAR, 8, 3, c"^v") { return .None }
+    for m in methods {
+        if !Runtime.add_method(cls, Runtime.selector(m.name), m.imp, m.types) { return .None }
+    }
+    Runtime.register_class(cls)
+    .Some(cls)
+}
+
+/// A new instance of a class from [[register_handler]].
+fn new_handler(cls: Obj, context: u64) -> Obj needs { Runtime, Foundation } {
+    let handler = Foundation.init(Foundation.alloc(cls))
+    let _ = Runtime.set_ivar(handler, CONTEXT_IVAR, context)
+    handler
+}
+
+fn context_of(handler: Obj) -> u64 needs { Runtime } {
+    let context: u64 = 0
+    let _ = Runtime.get_ivar(handler, CONTEXT_IVAR, mut context)
+    context
+}

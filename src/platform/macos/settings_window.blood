@@ -1,0 +1,284 @@
+/// The native settings window: an `NSVisualEffectView` holding a vertical `NSStackView`, in a dark
+/// vibrant appearance. Every control applies and saves the settings at once. Everything here runs
+/// on the main thread.
+namespace wigglet.macos
+
+const WINDOW_WIDTH: f64 = 440.0
+const WINDOW_HEIGHT: f64 = 470.0
+const STYLE_TITLED_CLOSABLE: u64 = 3
+const BACKING_BUFFERED: u64 = 2
+const BLEND_BEHIND_WINDOW: i64 = 1
+const MATERIAL_UNDER_WINDOW: i64 = 21
+const EFFECT_ALWAYS_ACTIVE: i64 = 1
+const VERTICAL: i64 = 1
+const HORIZONTAL: i64 = 0
+const BOX_SEPARATOR: u64 = 2
+const LOGIN_ITEM_ENABLED: i64 = 1
+
+const ZERO_RECT: CgRect = CgRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+
+/// The window and the controls that are read or updated after it is built.
+@derive(Copy)
+struct SettingsWindow {
+    window: Obj
+    interval: Obj
+    interval_value: Obj
+    amplitude: Obj
+    amplitude_value: Obj
+    check_updates: Obj
+    check_hours: Obj
+    status: Obj
+    autostart: Obj
+    start_enabled: Obj
+    autostart_supported: bool
+}
+
+@target(os: "macos")
+extern service SettingsCallbacks {
+    @c_symbol("wigglet_interval_changed") fn interval_changed() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_amplitude_changed") fn amplitude_changed() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_control_changed") fn control_changed() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_check_now") fn check_now() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+}
+
+/// Builds the window; `context` is the [[Ui]] box its callbacks work on.
+fn SettingsWindow.build(context: u64) -> Option<SettingsWindow> needs { Runtime, Foundation, AppKit, SettingsCallbacks } {
+    let methods: [Method; 4] = [
+        Method { name: c"intervalChanged:", imp: Imp.of(SettingsCallbacks.interval_changed()), types: ACTION_TYPES }
+        Method { name: c"amplitudeChanged:", imp: Imp.of(SettingsCallbacks.amplitude_changed()), types: ACTION_TYPES }
+        Method { name: c"controlChanged:", imp: Imp.of(SettingsCallbacks.control_changed()), types: ACTION_TYPES }
+        Method { name: c"checkNowClicked:", imp: Imp.of(SettingsCallbacks.check_now()), types: ACTION_TYPES }
+    ]
+    let .Some(cls) = register_handler(c"WiggletSettingsHandler", methods) else { return .None }
+    // Controls do not retain their target, so the handler lives as long as the process.
+    let handler = new_handler(cls, context)
+
+    let frame = CgRect { x: 0.0, y: 0.0, width: WINDOW_WIDTH, height: WINDOW_HEIGHT }
+    let window = AppKit.init_window(Foundation.alloc(AppKit.window_class()), frame, STYLE_TITLED_CLOSABLE, BACKING_BUFFERED, false)
+    AppKit.set_title(window, ns(wigglet.config.SETTINGS_TITLE))
+    AppKit.set_released_when_closed(window, false)
+
+    let stack = new_stack(VERTICAL, 10.0)
+    let built = fill_stack(stack, handler, window)
+
+    let content = AppKit.init_view(Foundation.alloc(AppKit.effect_view_class()), frame)
+    AppKit.set_blending_mode(content, BLEND_BEHIND_WINDOW)
+    AppKit.set_material(content, MATERIAL_UNDER_WINDOW)
+    AppKit.set_state(content, EFFECT_ALWAYS_ACTIVE)
+    AppKit.add_subview(content, stack)
+    AppKit.set_edge_insets(stack, EdgeInsets { top: 20.0, left: 20.0, bottom: 20.0, right: 20.0 })
+    AppKit.set_autoresizing_constraints(stack, false)
+    let views = Foundation.dictionary(Foundation.dictionary_class(), stack, ns("stack"))
+    for format in ["H:|[stack]|", "V:|[stack]|"] {
+        AppKit.add_constraints(content, AppKit.constraints(AppKit.constraint_class(), ns(format), 0, .None, views))
+    }
+    AppKit.set_content_view(window, content)
+    if AppKit.appearance(AppKit.appearance_class(), ns("NSAppearanceNameVibrantDark")) is .Some(dark) {
+        AppKit.set_appearance(window, dark)
+    }
+    .Some(built)
+}
+
+fn fill_stack(stack: Obj, handler: Obj, window: Obj) -> SettingsWindow needs { Runtime, Foundation, AppKit } {
+    add_section(stack, wigglet.config.SETTINGS_GROUP_JIGGLER)
+    let interval_value = add_labelled(stack, wigglet.config.SETTINGS_INTERVAL, label(""))
+    let interval = add_slider(
+        stack, handler, c"intervalChanged:", wigglet.MIN_INTERVAL_MS.to_f64(), wigglet.MAX_INTERVAL_MS.to_f64())
+    let amplitude_value = add_labelled(stack, wigglet.config.SETTINGS_AMPLITUDE, label(""))
+    let amplitude = add_slider(
+        stack, handler, c"amplitudeChanged:", wigglet.MIN_AMPLITUDE_PX.to_f64(), wigglet.MAX_AMPLITUDE_PX.to_f64())
+    add_separator(stack)
+
+    add_section(stack, wigglet.config.SETTINGS_GROUP_UPDATES)
+    let check_updates = add_checkbox(stack, handler, wigglet.config.SETTINGS_CHECK_UPDATES)
+    let check_hours = add_labelled(stack, wigglet.config.SETTINGS_CHECK_INTERVAL, new_hours_popup(handler))
+    let check_row = new_stack(HORIZONTAL, 8.0)
+    AppKit.add_arranged(check_row, AppKit.button(
+        AppKit.button_class(), ns(wigglet.config.SETTINGS_CHECK_NOW), handler, Runtime.selector(c"checkNowClicked:")))
+    let status = label("")
+    AppKit.add_arranged(check_row, status)
+    AppKit.add_arranged(stack, check_row)
+    add_separator(stack)
+
+    add_section(stack, wigglet.config.SETTINGS_GROUP_GENERAL)
+    let autostart_supported = login_item() is .Some(_)
+    let autostart = add_checkbox(stack, handler,
+        if autostart_supported { wigglet.config.SETTINGS_AUTOSTART } else { wigglet.config.SETTINGS_AUTOSTART_UNAVAILABLE })
+    if !autostart_supported { AppKit.set_enabled(autostart, false) }
+    let start_enabled = add_checkbox(stack, handler, wigglet.config.SETTINGS_START_ENABLED)
+
+    SettingsWindow {
+        window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, status
+        autostart, start_enabled, autostart_supported
+    }
+}
+
+fn new_stack(orientation: i64, spacing: f64) -> Obj needs { Foundation, AppKit } {
+    let stack = AppKit.init_view(Foundation.alloc(AppKit.stack_class()), ZERO_RECT)
+    AppKit.set_orientation(stack, orientation)
+    AppKit.set_spacing(stack, spacing)
+    stack
+}
+
+fn label(text: str) -> Obj needs { Foundation, AppKit } {
+    AppKit.label(AppKit.text_field_class(), ns(text))
+}
+
+fn add_section(stack: Obj, title: str) needs { Foundation, AppKit } {
+    let heading = label(title)
+    AppKit.set_font(heading, AppKit.bold_font(AppKit.font_class(), 13.0))
+    AppKit.add_arranged(stack, heading)
+}
+
+/// Adds a row with `text` followed by `control`, which it returns.
+fn add_labelled(stack: Obj, text: str, control: Obj) -> Obj needs { Foundation, AppKit } {
+    let row = new_stack(HORIZONTAL, 8.0)
+    AppKit.add_arranged(row, label(text))
+    AppKit.add_arranged(row, control)
+    AppKit.add_arranged(stack, row)
+    control
+}
+
+fn add_slider(stack: Obj, handler: Obj, action: std.ffi.CStr, min: f64, max: f64) -> Obj needs { Runtime, Foundation, AppKit } {
+    let slider = AppKit.init_view(Foundation.alloc(AppKit.slider_class()), ZERO_RECT)
+    AppKit.set_min(slider, min)
+    AppKit.set_max(slider, max)
+    AppKit.set_target(slider, handler)
+    AppKit.set_action(slider, Runtime.selector(action))
+    AppKit.add_arranged(stack, slider)
+    slider
+}
+
+fn add_checkbox(stack: Obj, handler: Obj, title: str) -> Obj needs { Runtime, Foundation, AppKit } {
+    let box = AppKit.checkbox(AppKit.button_class(), ns(title), handler, Runtime.selector(c"controlChanged:"))
+    AppKit.add_arranged(stack, box)
+    box
+}
+
+fn new_hours_popup(handler: Obj) -> Obj needs { Runtime, Foundation, AppKit } {
+    let frame = CgRect { x: 0.0, y: 0.0, width: 120.0, height: 24.0 }
+    let popup = AppKit.init_popup(Foundation.alloc(AppKit.popup_class()), frame, false)
+    for hours in wigglet.CHECK_HOURS { AppKit.add_popup_item(popup, ns("$hours h")) }
+    AppKit.set_target(popup, handler)
+    AppKit.set_action(popup, Runtime.selector(c"controlChanged:"))
+    popup
+}
+
+fn add_separator(stack: Obj) needs { Foundation, AppKit } {
+    let line = Foundation.init(Foundation.alloc(AppKit.box_class()))
+    AppKit.set_box_type(line, BOX_SEPARATOR)
+    AppKit.add_arranged(stack, line)
+}
+
+/// Shows `s` and the login-item state in the controls, then brings the window to the front.
+fn SettingsWindow.show(w: SettingsWindow, s: wigglet.Settings) needs { Runtime, Foundation, AppKit } {
+    AppKit.set_value(w.interval, s.interval_ms.to_f64())
+    AppKit.set_value(w.amplitude, s.amplitude_px.to_f64())
+    set_checked(w.check_updates, s.check_updates)
+    AppKit.select_index(w.check_hours, wigglet.check_hours_index(s.check_interval_hours).to_i64())
+    set_checked(w.start_enabled, s.start_enabled)
+    set_checked(w.autostart, w.autostart_supported && autostart_enabled())
+    w.show_values(s.interval_ms, s.amplitude_px)
+    AppKit.activate(AppKit.application(AppKit.application_class()), true)
+    AppKit.show_window(w.window, .None)
+}
+
+fn SettingsWindow.show_values(w: SettingsWindow, interval_ms: u64, amplitude_px: i32) needs { Foundation, AppKit } {
+    AppKit.set_text(w.interval_value, ns("$interval_ms ms"))
+    AppKit.set_text(w.amplitude_value, ns("$amplitude_px px"))
+}
+
+fn SettingsWindow.interval_ms(w: SettingsWindow) -> u64 needs { AppKit } { AppKit.value(w.interval).round().to_u64() }
+
+fn SettingsWindow.amplitude_px(w: SettingsWindow) -> i32 needs { AppKit } { AppKit.value(w.amplitude).round().to_i32() }
+
+/// The settings the controls show, after bringing the login item in line with its checkbox.
+fn SettingsWindow.read(w: SettingsWindow) -> wigglet.Settings needs { Runtime, Foundation, AppKit } {
+    let autostart = is_checked(w.autostart)
+    if w.autostart_supported && autostart != autostart_enabled() && !set_autostart(autostart) {
+        // The system refused; keep the checkbox honest.
+        autostart = !autostart
+        set_checked(w.autostart, autostart)
+    }
+    wigglet.Settings {
+        interval_ms: w.interval_ms()
+        amplitude_px: w.amplitude_px()
+        check_updates: is_checked(w.check_updates)
+        check_interval_hours: wigglet.check_hours_at(AppKit.selected_index(w.check_hours))
+        autostart
+        start_enabled: is_checked(w.start_enabled)
+    }
+}
+
+fn is_checked(box: Obj) -> bool needs { AppKit } { AppKit.state(box) == 1 }
+
+fn set_checked(box: Obj, on: bool) needs { AppKit } { AppKit.set_state(box, if on { 1 } else { 0 }) }
+
+/// The application's login item (macOS 13 and later), which only an application bundle has.
+fn login_item() -> Option<Obj> needs { Runtime, Foundation, AppKit } {
+    let .Some(cls) = Runtime.find_class(c"SMAppService") else { return .None }
+    let .Some(bundle) = Foundation.main_bundle(Foundation.bundle_class()) else { return .None }
+    let .Some(path) = Foundation.bundle_path(bundle) else { return .None }
+    if Foundation.has_suffix(path, ns(".app")) { .Some(AppKit.login_item(cls)) } else { .None }
+}
+
+fn autostart_enabled() -> bool needs { Runtime, Foundation, AppKit } {
+    let .Some(item) = login_item() else { return false }
+    AppKit.login_item_status(item) == LOGIN_ITEM_ENABLED
+}
+
+/// Registers or unregisters the login item; false when the system refuses.
+fn set_autostart(on: bool) -> bool needs { Runtime, Foundation, AppKit } {
+    let .Some(item) = login_item() else { return false }
+    if on { AppKit.register_login_item(item, 0) } else { AppKit.unregister_login_item(item, 0) }
+}
+
+/// Runs `act` with the application and the window behind `handler`.
+fn with_window(handler: Obj, act: (wigglet.App, SettingsWindow) -> ()) needs { Runtime } {
+    let ui = context_of(handler)
+    let .Some(window) = settings_window(ui) else { return }
+    with_app(ui) { app => act(app, window) }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_interval_changed")
+fn interval_changed(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { std.sys.Host, Runtime, Foundation, AppKit } {
+        with_window(this) { app, w =>
+            w.show_values(w.interval_ms(), app.settings().amplitude_px)
+            let _ = app.apply_settings(w.read())
+        }
+    }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_amplitude_changed")
+fn amplitude_changed(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { std.sys.Host, Runtime, Foundation, AppKit } {
+        with_window(this) { app, w =>
+            w.show_values(app.settings().interval_ms, w.amplitude_px())
+            let _ = app.apply_settings(w.read())
+        }
+    }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_control_changed")
+fn control_changed(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { std.sys.Host, Runtime, Foundation, AppKit } {
+        with_window(this) { app, w =>
+            let _ = app.apply_settings(w.read())
+        }
+    }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_check_now")
+fn check_now(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { Runtime, Foundation, AppKit } {
+        with_window(this) { app, w =>
+            AppKit.set_text(w.status, ns(wigglet.config.STATUS_CHECKING))
+            app.request_update_check()
+        }
+    }
+}

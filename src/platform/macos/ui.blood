@@ -1,0 +1,274 @@
+/// The macOS back end: menu bar item and menu, global hotkey, Accessibility prompt and the main
+/// run loop. AppKit work happens on the main thread; other threads post to it.
+namespace wigglet.macos
+
+const KEY_CODE_J: u32 = 38
+/// `cmdKey | shiftKey`: the hotkey is Cmd+Shift+J.
+const HOTKEY_MODIFIERS: u32 = 0x0300
+/// `'ZawA'`
+const HOTKEY_SIGNATURE: u32 = 0x5767676C
+const EVENT_CLASS_KEYBOARD: u32 = 0x6B657962
+const EVENT_HOT_KEY_PRESSED: u32 = 5
+const EVENT_NOT_HANDLED: i32 = -9874
+const STATUS_ITEM_VARIABLE_LENGTH: f64 = -1.0
+const ICON_POINTS: f64 = 18.0
+const ACTIVATION_POLICY_ACCESSORY: i64 = 1
+
+@repr(C) @derive(Copy)
+struct EventTypeSpec { class: u32, kind: u32 }
+
+@repr(C) @derive(Copy)
+struct HotKeyId { signature: u32, id: u32 }
+
+@target(os: "macos")
+extern service Carbon {
+    fn event_target() -> Obj = "GetApplicationEventTarget"
+    fn event_kind(event: Obj) -> u32 = "GetEventKind"
+    fn install_event_handler(target: Obj, handler: std.ffi.CFn<fn(u64, Option<Obj>, u64) -> i32>, count: u32, spec: EventTypeSpec, context: u64, mut out: u64) -> i32 = "InstallEventHandler"
+    fn register_hot_key(key: u32, modifiers: u32, move id: HotKeyId, target: Obj, options: u32, mut out: u64) -> i32 = "RegisterEventHotKey"
+    fn is_trusted(options: Obj) -> bool = "AXIsProcessTrustedWithOptions"
+}
+
+@target(os: "macos")
+shareable extern service MenuCallbacks {
+    @c_symbol("wigglet_toggle_clicked") fn toggle_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_quit_clicked") fn quit_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_notice_clicked") fn notice_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_check_updates_clicked") fn check_updates_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_settings_clicked") fn settings_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_hotkey_pressed") fn hotkey_pressed() -> std.ffi.CFn<fn(u64, Option<Obj>, u64) -> i32>
+    @c_symbol("wigglet_main_thread_message") fn main_thread_message() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+/// The parts of the menu bar item that change.
+@derive(Copy)
+struct MenuBar { button: Obj, icon_on: Obj, icon_off: Obj, notice: Obj }
+
+/// What the main thread's callbacks work on. It lives in a thread-pinned `std.hot` box, whose id
+/// the operating system hands back to each callback; Blood has no mutable globals. Callbacks copy
+/// what they need out of the box, so one that runs inside another never finds it taken.
+linear struct Ui {
+    app: std.sync.Shared<wigglet.App>
+    menu_bar: MenuBar
+    window: Option<SettingsWindow>
+}
+
+fn with_app(ui: u64, act: wigglet.App -> ()) {
+    let app = std.hot.with_box<Ui, std.sync.Shared<wigglet.App>>(ui) { u => u.app.share() }
+    defer std.sync.Shared.release(move app)
+    std.sync.Shared.with(app) { a => act(a) }
+}
+
+fn settings_window(ui: u64) -> Option<SettingsWindow> {
+    std.hot.with_box<Ui, Option<SettingsWindow>>(ui) { u => u.window }
+}
+
+struct Message { ui: u64, change: wigglet.UiChange }
+
+/// Posts to the main dispatch queue, which the run loop of the interface in box `ui` drains.
+layer MainQueue(ui: u64): wigglet.MainThread needs { Dispatch, MenuCallbacks } {
+    fn post(move change: wigglet.UiChange) {
+        let message = std.hot.box_new_shared<Message>(Message { ui, change: move change })
+        Dispatch.async_f(Dispatch.main_queue(), message, MenuCallbacks.main_thread_message())
+    }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_main_thread_message")
+fn main_thread_message(message: u64) {
+    let Message { ui, change } = std.hot.box_into_inner<Message>(message)
+    let menu_bar = std.hot.with_box<Ui, MenuBar>(ui) { u => u.menu_bar }
+    provide { Foundation, AppKit } {
+        match change {
+            .Enabled(on) => menu_bar.show_enabled(on)
+            .Notice(.Some(text)) => {
+                AppKit.set_title(menu_bar.notice, ns(text))
+                AppKit.set_hidden(menu_bar.notice, false)
+            }
+            .Notice(.None) => AppKit.set_hidden(menu_bar.notice, true)
+            .Status(text) => {
+                if settings_window(ui) is .Some(w) {
+                    AppKit.set_text(w.status, ns(text ?? ""))
+                }
+            }
+        }
+    }
+}
+
+fn MenuBar.show_enabled(m: MenuBar, on: bool) needs { Foundation, AppKit } {
+    AppKit.set_image(m.button, if on { m.icon_on } else { m.icon_off })
+    AppKit.set_tool_tip(m.button, ns(if on { wigglet.config.TOOLTIP_ENABLED } else { wigglet.config.TOOLTIP_DISABLED }))
+}
+
+@target(os: "macos")
+@c_fn("wigglet_toggle_clicked")
+fn toggle_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { Runtime, Dispatch, MenuCallbacks } { toggle(context_of(this)) }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_hotkey_pressed")
+fn hotkey_pressed(_next: u64, event: Option<Obj>, ui: u64) -> i32 {
+    let .Some(pressed) = event else { return EVENT_NOT_HANDLED }
+    provide { Carbon, Dispatch, MenuCallbacks } {
+        if Carbon.event_kind(pressed) != EVENT_HOT_KEY_PRESSED { return EVENT_NOT_HANDLED }
+        toggle(ui)
+    }
+    0
+}
+
+fn toggle(ui: u64) needs { Dispatch, MenuCallbacks } {
+    provide { MainQueue(ui), wigglet.PostedUi } { with_app(ui) { app => app.toggle() } }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_quit_clicked")
+fn quit_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { Runtime, AppKit } {
+        with_app(context_of(this)) { app => app.quit() }
+        AppKit.terminate(AppKit.application(AppKit.application_class()), .None)
+    }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_notice_clicked")
+fn notice_clicked(_this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { Foundation, AppKit, UrlSession } {
+        if UrlSession.url(UrlSession.url_class(), ns(wigglet.RELEASES_PAGE_URL)) is .Some(page) {
+            let _ = AppKit.open_url(AppKit.workspace(AppKit.workspace_class()), page)
+        }
+    }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_check_updates_clicked")
+fn check_updates_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { Runtime } { with_app(context_of(this)) { app => app.request_update_check() } }
+}
+
+@target(os: "macos")
+@c_fn("wigglet_settings_clicked")
+fn settings_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
+    provide { Runtime, Foundation, AppKit, SettingsCallbacks } { show_settings(context_of(this)) }
+}
+
+/// Shows the settings window, building it the first time.
+fn show_settings(ui: u64) needs { Runtime, Foundation, AppKit, SettingsCallbacks } {
+    if settings_window(ui) is .None {
+        let built = SettingsWindow.build(ui)
+        std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = built }
+    }
+    let .Some(window) = settings_window(ui) else { return }
+    with_app(ui) { app => window.show(app.settings()) }
+}
+
+fn load_icon(png: [u8]) -> Option<Obj> needs { Foundation, AppKit } {
+    let data = Foundation.data(Foundation.data_class(), png)
+    let .Some(icon) = AppKit.init_image(Foundation.alloc(AppKit.image_class()), data) else { return .None }
+    AppKit.set_size(icon, CgSize { width: ICON_POINTS, height: ICON_POINTS })
+    AppKit.set_template(icon, true)
+    .Some(icon)
+}
+
+fn add_menu_item(menu: Obj, handler: Obj, title: str, action: std.ffi.CStr) -> Obj needs { Runtime, Foundation, AppKit } {
+    let item = AppKit.init_menu_item(
+        Foundation.alloc(AppKit.menu_item_class()), ns(title), Runtime.selector(action), ns(""))
+    AppKit.set_target(item, handler)
+    AppKit.add_item(menu, item)
+    item
+}
+
+fn add_menu_separator(menu: Obj) needs { AppKit } {
+    AppKit.add_item(menu, AppKit.separator_item(AppKit.menu_item_class()))
+}
+
+/// Installs the menu bar item and returns the box its callbacks work on.
+fn install_menu_bar(app: std.sync.Shared<wigglet.App>) -> u64 needs { Runtime, Foundation, AppKit, MenuCallbacks } fails { wigglet.StartupError } {
+    let bar = AppKit.system_status_bar(AppKit.status_bar_class())
+    let .Some(item) = AppKit.status_item(bar, STATUS_ITEM_VARIABLE_LENGTH) else { fail .CocoaUnavailable }
+    // The status bar does not keep its items alive.
+    let _ = AppKit.retain(item)
+    let .Some(button) = AppKit.status_button(item) else { fail .CocoaUnavailable }
+    let .Some(icon_on) = load_icon(wigglet.icons.ON) else { fail .CocoaUnavailable }
+    let .Some(icon_off) = load_icon(wigglet.icons.OFF) else { fail .CocoaUnavailable }
+
+    let methods: [Method; 5] = [
+        Method { name: c"toggleClicked:", imp: Imp.of(MenuCallbacks.toggle_clicked()), types: ACTION_TYPES }
+        Method { name: c"quitClicked:", imp: Imp.of(MenuCallbacks.quit_clicked()), types: ACTION_TYPES }
+        Method { name: c"noticeClicked:", imp: Imp.of(MenuCallbacks.notice_clicked()), types: ACTION_TYPES }
+        Method { name: c"checkUpdatesClicked:", imp: Imp.of(MenuCallbacks.check_updates_clicked()), types: ACTION_TYPES }
+        Method { name: c"settingsClicked:", imp: Imp.of(MenuCallbacks.settings_clicked()), types: ACTION_TYPES }
+    ]
+    let .Some(cls) = register_handler(c"WiggletHandler", methods) else { fail .CocoaUnavailable }
+    let handler = new_handler(cls, 0)
+
+    let menu = Foundation.init(Foundation.alloc(AppKit.menu_class()))
+    let notice = add_menu_item(menu, handler, wigglet.config.MENU_NOTICE_PLACEHOLDER, c"noticeClicked:")
+    AppKit.set_hidden(notice, true)
+    add_menu_separator(menu)
+    let _ = add_menu_item(menu, handler, wigglet.config.MENU_TOGGLE, c"toggleClicked:")
+    add_menu_separator(menu)
+    let _ = add_menu_item(menu, handler, wigglet.config.MENU_CHECK_UPDATES, c"checkUpdatesClicked:")
+    let _ = add_menu_item(menu, handler, wigglet.config.MENU_SETTINGS, c"settingsClicked:")
+    add_menu_separator(menu)
+    let _ = add_menu_item(menu, handler, wigglet.config.MENU_QUIT, c"quitClicked:")
+
+    let menu_bar = MenuBar { button, icon_on, icon_off, notice }
+    menu_bar.show_enabled(false)
+    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), menu_bar, window: .None }) {
+        .Ok(id) => id
+        .Err(rejected) => {
+            let Ui { app: unused, .. } = move rejected
+            std.sync.Shared.release(move unused)
+            fail .CocoaUnavailable
+        }
+    }
+    let _ = Runtime.set_ivar(handler, CONTEXT_IVAR, ui)
+    AppKit.set_menu(item, menu)
+    ui
+}
+
+/// Moving the pointer needs the Accessibility grant, so ask for it at startup when it is missing.
+/// Ad-hoc signatures change on every build, which invalidates earlier grants.
+fn ask_for_accessibility() needs { Foundation, Carbon } {
+    // The value of `kAXTrustedCheckOptionPrompt`.
+    let options = Foundation.dictionary(Foundation.dictionary_class(),
+        Foundation.number(Foundation.number_class(), true), ns("AXTrustedCheckOptionPrompt"))
+    let _ = Carbon.is_trusted(options)
+}
+
+fn register_hotkey(ui: u64) needs { Carbon, MenuCallbacks } fails { wigglet.StartupError } {
+    let unused: u64 = 0
+    let spec = EventTypeSpec { class: EVENT_CLASS_KEYBOARD, kind: EVENT_HOT_KEY_PRESSED }
+    if Carbon.install_event_handler(Carbon.event_target(), MenuCallbacks.hotkey_pressed(), 1, spec, ui, mut unused) != 0 {
+        fail .EventHandlerInstallFailed
+    }
+    let id = HotKeyId { signature: HOTKEY_SIGNATURE, id: 1 }
+    if Carbon.register_hot_key(KEY_CODE_J, HOTKEY_MODIFIERS, id, Carbon.event_target(), 0, mut unused) != 0 {
+        fail .HotkeyRegisterFailed
+    }
+}
+
+/// Every interface [[run]] needs from the operating system.
+pub bundle System = { Runtime, Foundation, AppKit, Carbon, Dispatch, UrlSession, CoreGraphics, MenuCallbacks }
+
+/// Shows the menu bar item and runs `app` until the user quits. Quitting ends the process from
+/// inside the run loop, as AppKit applications do.
+pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64) needs { System, std.sys.Clock, std.tasks.Tasks } fails { wigglet.StartupError } {
+    let pool = Runtime.push_pool()
+    ask_for_accessibility()
+    let ui = install_menu_bar(app)?
+    register_hotkey(ui)?
+    Runtime.pop_pool(pool)
+    provide { Mouse, MainQueue(ui), wigglet.PostedUi, NativeHttp } {
+        std.sync.Shared.with(app) { a =>
+            a.run(seed) {
+                let ns_app = AppKit.application(AppKit.application_class())
+                let _ = AppKit.set_activation_policy(ns_app, ACTIVATION_POLICY_ACCESSORY)
+                AppKit.activate(ns_app, true)
+                AppKit.finish_launching(ns_app)
+                AppKit.run(ns_app)
+            }
+        }
+    }
+}

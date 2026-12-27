@@ -1,0 +1,99 @@
+/// HTTPS through `NSURLSession`, which verifies certificates against the system trust store.
+///
+/// The session talks to a delegate rather than a completion block: a block would need `pkg/objc`,
+/// and `blood check` refuses that package as a dependency in Blood 0.0.24.
+namespace wigglet.macos
+
+@target(os: "macos")
+shareable extern service UrlSession {
+    @objc_class("NSURL") fn url_class() -> Obj
+    @objc("URLWithString:") fn url(cls: Obj, text: Obj) -> Option<Obj>
+    @objc_class("NSMutableURLRequest") fn request_class() -> Obj
+    @objc("requestWithURL:") fn request(cls: Obj, url: Obj) -> Obj
+    @objc("setValue:forHTTPHeaderField:") fn set_header(request: Obj, value: Obj, name: Obj)
+    @objc_class("NSURLSessionConfiguration") fn configuration_class() -> Obj
+    @objc("ephemeralSessionConfiguration") fn ephemeral(cls: Obj) -> Obj
+    @objc_class("NSURLSession") fn session_class() -> Obj
+    @objc("sessionWithConfiguration:delegate:delegateQueue:")
+    fn session(cls: Obj, configuration: Obj, delegate: Obj, queue: Option<Obj>) -> Obj
+    @objc("dataTaskWithRequest:") fn data_task(session: Obj, request: Obj) -> Obj
+    @objc("resume") fn resume(task: Obj)
+    @objc("error") fn error(task: Obj) -> Option<Obj>
+    @objc("response") fn response(task: Obj) -> Option<Obj>
+    @objc("statusCode") fn status(response: Obj) -> i64
+    @objc("finishTasksAndInvalidate") fn finish(session: Obj)
+
+    @c_symbol("wigglet_http_data") fn on_data() -> std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj) -> ()>
+    @c_symbol("wigglet_http_done") fn on_done() -> std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Option<Obj>) -> ()>
+}
+
+/// What the delegate, on the session's queue, hands to the waiting thread.
+struct Transfer { body: std.bytes.Bytes, done: Obj }
+
+/// `URLSession:dataTask:didReceiveData:`
+@target(os: "macos")
+@c_fn("wigglet_http_data")
+fn http_data(this: Obj, _sel: Sel, _session: Obj, _task: Obj, data: Obj) {
+    provide { Runtime, Foundation } {
+        let chunk: Vec<u8> = Vec.filled<u8>(Foundation.data_len(data), 0)
+        Foundation.copy_data(data, mut chunk.items.slice_mut(0, chunk.len()))
+        std.hot.with_box_mut<Transfer, ()>(context_of(this)) { mut t => t.body.push_bytes(chunk) }
+    }
+}
+
+/// `URLSession:task:didCompleteWithError:`
+@target(os: "macos")
+@c_fn("wigglet_http_done")
+fn http_done(this: Obj, _sel: Sel, _session: Obj, _task: Obj, _error: Option<Obj>) {
+    provide { Runtime, Dispatch } {
+        let done = std.hot.with_box<Transfer, Obj>(context_of(this)) { t => t.done }
+        let _ = Dispatch.signal(done)
+    }
+}
+
+const DELEGATE_CLASS: std.ffi.CStr = c"WiggletHttpDelegate"
+
+/// The delegate class, registered on first use. Only one thread makes requests.
+fn delegate_class() -> Option<Obj> needs { Runtime, Foundation, UrlSession } {
+    if Runtime.find_class(DELEGATE_CLASS) is .Some(cls) { return .Some(cls) }
+    register_handler(DELEGATE_CLASS, [
+        Method { name: c"URLSession:dataTask:didReceiveData:", imp: Imp.of(UrlSession.on_data()), types: c"v@:@@@" }
+        Method { name: c"URLSession:task:didCompleteWithError:", imp: Imp.of(UrlSession.on_done()), types: c"v@:@@@" }
+    ])
+}
+
+pub layer NativeHttp: wigglet.HttpClient needs { Runtime, Foundation, UrlSession, Dispatch } {
+    fn get(url: str, headers: Vec<wigglet.HttpHeader>) -> wigglet.HttpResponse fails { wigglet.CheckError } {
+        let pool = Runtime.push_pool()
+        defer Runtime.pop_pool(pool)
+        fetch(url, headers)?
+    }
+}
+
+fn fetch(url: str, headers: Vec<wigglet.HttpHeader>) -> wigglet.HttpResponse needs { Runtime, Foundation, UrlSession, Dispatch } fails { wigglet.CheckError } {
+    let .Some(cls) = delegate_class() else { fail .NetworkFailed }
+    let .Some(address) = UrlSession.url(UrlSession.url_class(), ns(url)) else { fail .NetworkFailed }
+    let request = UrlSession.request(UrlSession.request_class(), address)
+    for h in headers { UrlSession.set_header(request, ns(h.value), ns(h.name)) }
+
+    let done = Dispatch.semaphore(0)
+    let transfer = std.hot.box_new_shared<Transfer>(Transfer { body: std.bytes.Bytes.new(), done })
+    let delegate = new_handler(cls, transfer)
+    let configuration = UrlSession.ephemeral(UrlSession.configuration_class())
+    let session = UrlSession.session(UrlSession.session_class(), configuration, delegate, .None)
+    let task = UrlSession.data_task(session, request)
+    UrlSession.resume(task)
+    // NSURLSession always completes: its own timeouts end a request that gets no answer.
+    let _ = Dispatch.wait(done, DISPATCH_TIME_FOREVER)
+
+    let failed = UrlSession.error(task) is .Some(_)
+    let response = UrlSession.response(task)
+    // The session keeps the delegate until it is invalidated, but calls it no more.
+    UrlSession.finish(session)
+    Foundation.release(delegate)
+    let Transfer { body, .. } = std.hot.box_into_inner<Transfer>(transfer)
+    Dispatch.release(done)
+    if failed { fail .NetworkFailed }
+    let .Some(answer) = response else { fail .NetworkFailed }
+    wigglet.HttpResponse { status: UrlSession.status(answer), body: move body }
+}

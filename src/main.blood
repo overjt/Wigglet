@@ -1,0 +1,60 @@
+/// The `wigglet` program: command line, settings, and the back end for the operating system.
+namespace wigglet
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let options = try { wigglet.config.parse_args(std.os.args())? } catch {
+        wigglet.config.ParseError.HelpRequested => {
+            print_err(wigglet.config.USAGE)
+            return 0
+        }
+        wigglet.config.ParseError.VersionRequested => {
+            print_err("${wigglet.config.APP_NAME} $BUILD_VERSION\n")
+            return 0
+        }
+        wigglet.config.ParseError.InvalidArguments => {
+            print_err("${wigglet.config.USAGE}error: InvalidArguments\n")
+            return 1
+        }
+    }
+    let settings_dir = default_config_dir()
+    let settings = if settings_dir is .Some(dir) {
+        if (try std.sys.Fs.make_dir_all(dir)).is_ok() { Settings.load(dir) } else { Settings {} }
+    } else {
+        Settings {}
+    }
+    if options.interval_explicit { settings.interval_ms = options.interval_ms }
+    if options.amplitude_explicit { settings.amplitude_px = options.amplitude_px }
+
+    let app = std.sync.Shared.new<App>(App.new(settings.clamped(), move settings_dir))
+    defer std.sync.Shared.release(move app)
+    try {
+        provide { std.tasks.PoolTasks } {
+            match std.os.target() {
+                .MacOs => provide { wigglet.macos.System } { wigglet.macos.run(app, random_seed())? }
+                .Windows => provide { wigglet.windows.System } { wigglet.windows.run(app, random_seed())? }
+                _ => provide { wigglet.linux.System } { wigglet.linux.run(app, random_seed())? }
+            }
+        }
+        0
+    } catch {
+        e => {
+            print_err("error: ${startup_error_name(e)}\n")
+            1
+        }
+    }
+}
+
+/// Help, version and errors all go to stderr. There is nowhere to report a failure to write there.
+fn print_err(text: str) needs { std.sys.Stdio } {
+    let _ = (try std.sys.Stdio.write_err_bytes(text)).is_ok()
+}
+
+fn startup_error_name(e: StartupError) -> str {
+    let shown = "$e"
+    shown.replace("StartupError.", "").replace("wigglet.", "")
+}
+
+/// A seed from the operating system, or from the clock if it has no randomness to give.
+fn random_seed() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    try { std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0) } catch { std.os.Errno { .. } => std.sys.Clock.now() }
+}

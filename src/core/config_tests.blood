@@ -1,0 +1,63 @@
+namespace wigglet.config
+
+fn parse(args: [str]) -> Result<Options, ParseError> { try parse_args(args) }
+
+test "config sanity" {
+    assert DEFAULT_TICK_INTERVAL_MS > 0
+    assert DEFAULT_MAX_DELTA_PX > 0
+    assert APP_NAME == "Wigglet"
+}
+
+test "parse_args returns defaults without arguments" {
+    assert parse([]) == .Ok(Options { interval_ms: DEFAULT_TICK_INTERVAL_MS, amplitude_px: DEFAULT_MAX_DELTA_PX })
+}
+
+test "parse_args reads interval and amplitude" {
+    let opts = parse_args(["--interval", "250", "--amplitude", "9"])?
+    assert opts.interval_ms == 250
+    assert opts.amplitude_px == 9
+    assert opts.interval_explicit && opts.amplitude_explicit
+}
+
+test "parse_args rejects invalid input" {
+    assert parse(["--interval", "abc"]) == .Err(.InvalidArguments)
+    assert parse(["--interval", "0"]) == .Err(.InvalidArguments)
+    assert parse(["--amplitude", "-3"]) == .Err(.InvalidArguments)
+    assert parse(["--interval"]) == .Err(.InvalidArguments)
+    assert parse(["--unknown"]) == .Err(.InvalidArguments)
+}
+
+test "parse_args supports help" {
+    assert parse(["--help"]) == .Err(.HelpRequested)
+    assert parse(["-h"]) == .Err(.HelpRequested)
+}
+
+test "parse_args supports version" {
+    assert parse(["--version"]) == .Err(.VersionRequested)
+    assert parse(["-v"]) == .Err(.VersionRequested)
+}
+
+test "usage text ends with one newline" {
+    assert USAGE.starts_with("Usage: wigglet [options]\n\nOptions:\n  --interval <ms> ")
+    assert USAGE.ends_with("  -h, --help        Show this help\n")
+}
+
+test "notices that would not fit do not name the release" {
+    assert new_version_notice("v1.2.3") == "New version v1.2.3"
+    assert new_version_notice("v1.2.3-a-tag-that-is-much-too-long-for-a-row-in-the-tray-menu") == "New version available"
+}
+
+test "integers accept what the original accepted" {
+    assert wigglet.integers.parse_u64("1_000") == .Some(1000)
+    assert wigglet.integers.parse_u64("+5") == .Some(5)
+    assert wigglet.integers.parse_u64("18446744073709551615") == .Some(std.u64.MAX)
+    assert wigglet.integers.parse_u64("18446744073709551616") == .None
+    assert wigglet.integers.parse_u64("-1") == .None
+    assert wigglet.integers.parse_u64("") == .None
+    assert wigglet.integers.parse_u64("_1") == .None
+    assert wigglet.integers.parse_u64("1_") == .None
+    assert wigglet.integers.parse_u64("-") == .None
+    assert wigglet.integers.parse_i32("-2147483648") == .Some(std.i32.MIN)
+    assert wigglet.integers.parse_i32("2147483648") == .None
+    assert wigglet.integers.parse_u32("4294967296") == .None
+}

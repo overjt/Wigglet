@@ -1,0 +1,30 @@
+/// Reads and moves the pointer with CoreGraphics events.
+namespace wigglet.macos
+
+@target(os: "macos")
+pub shareable extern service CoreGraphics {
+    priv fn event_create(source: u64) -> Option<Obj> = "CGEventCreate"
+    priv fn event_location(event: Obj) -> CgPoint = "CGEventGetLocation"
+    priv fn mouse_event_create(source: u64, kind: u32, move at: CgPoint, button: u32) -> Option<Obj> = "CGEventCreateMouseEvent"
+    priv fn event_post(tap: u32, event: Obj) = "CGEventPost"
+    priv fn release(object: Obj) = "CFRelease"
+}
+
+const CG_EVENT_MOUSE_MOVED: u32 = 5
+const CG_HID_EVENT_TAP: u32 = 0
+
+/// Posting events needs the Accessibility grant; without it macOS drops them silently.
+pub layer Mouse: wigglet.MouseMover needs { CoreGraphics } {
+    fn position() -> wigglet.Point {
+        let .Some(event) = CoreGraphics.event_create(0) else { return wigglet.Point { x: 0, y: 0 } }
+        let at = CoreGraphics.event_location(event)
+        CoreGraphics.release(event)
+        wigglet.Point { x: at.x.round().to_i32_sat(), y: at.y.round().to_i32_sat() }
+    }
+    fn move_to(target: wigglet.Point) {
+        let at = CgPoint { x: target.x.to_f64(), y: target.y.to_f64() }
+        let .Some(event) = CoreGraphics.mouse_event_create(0, CG_EVENT_MOUSE_MOVED, at, 0) else { return }
+        CoreGraphics.event_post(CG_HID_EVENT_TAP, event)
+        CoreGraphics.release(event)
+    }
+}

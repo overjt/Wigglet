@@ -1,0 +1,130 @@
+namespace wigglet
+
+const SAMPLE: Settings = Settings {
+    interval_ms: 250
+    amplitude_px: 9
+    check_updates: false
+    check_interval_hours: 6
+    autostart: true
+    start_enabled: true
+}
+
+test "defaults are within clamp bounds" {
+    assert Settings {}.clamped() == Settings {}
+}
+
+test "parse round-trips through to_json" {
+    assert Settings.parse(SAMPLE.to_json()) == .Some(SAMPLE)
+}
+
+test "to_json keeps the original layout" {
+    let want = "{\n  \"interval_ms\": 250,\n  \"amplitude_px\": 9,\n  \"check_updates\": false,\n  \"check_interval_hours\": 6,\n  \"autostart\": true,\n  \"start_enabled\": true\n}"
+    assert SAMPLE.to_json().to_str()? == want
+}
+
+test "parse ignores unknown fields" {
+    let s = Settings.parse("{\"interval_ms\":300,\"future_field\":true}") ?? Settings {}
+    assert s.interval_ms == 300
+}
+
+test "parse returns none on invalid json" {
+    assert Settings.parse("{not json") == .None
+    assert Settings.parse("{} trailing") == .None
+    assert Settings.parse("[]") == .None
+    assert Settings.parse("") == .None
+}
+
+test "parse clamps out-of-range values" {
+    let s = Settings.parse("{\"interval_ms\":0,\"amplitude_px\":9999,\"check_interval_hours\":0}") ?? Settings {}
+    assert s.interval_ms == MIN_INTERVAL_MS
+    assert s.amplitude_px == MAX_AMPLITUDE_PX
+    assert s.check_interval_hours == DEFAULT_CHECK_INTERVAL_HOURS
+}
+
+test "parse rejects wrong types" {
+    assert Settings.parse("{\"interval_ms\":\"fast\"}") == .None
+    assert Settings.parse("{\"interval_ms\":2.5}") == .None
+    assert Settings.parse("{\"interval_ms\":-1}") == .None
+    assert Settings.parse("{\"check_updates\":1}") == .None
+    assert Settings.parse("{\"interval_ms\":100,\"interval_ms\":100}") == .None
+}
+
+test "parse accepts integers written as floats or strings" {
+    let s = Settings.parse("{\"interval_ms\":2.5e2,\"amplitude_px\":\"7\",\"check_interval_hours\":12.0}") ?? Settings {}
+    assert s.interval_ms == 250
+    assert s.amplitude_px == 7
+    assert s.check_interval_hours == 12
+}
+
+test "config dir uses platform layout" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("APPDATA", "C:\\Users\\tester\\AppData\\Roaming")
+        let want = match std.os.target() {
+            .MacOs => "/home/tester/Library/Application Support/Wigglet"
+            .Windows => "C:\\Users\\tester\\AppData\\Roaming\\Wigglet"
+            _ => "/home/tester/.config/wigglet"
+        }
+        assert default_config_dir() == .Some(want.clone())
+    }
+}
+
+@target(os: "linux")
+test "config dir prefers XDG_CONFIG_HOME" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/custom/cfg")
+        assert default_config_dir() == .Some("/custom/cfg/wigglet")
+    }
+}
+
+test "config dir is none without its variable" {
+    provide { std.sys.Env.Test } { assert default_config_dir() == .None }
+}
+
+test "save and load round-trip through a temp dir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wigglet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let saved = Settings { interval_ms: 400, amplitude_px: 12, check_updates: false, check_interval_hours: 48 }
+        saved.save(tmp.path())?
+        assert Settings.load(tmp.path()) == saved
+        let names = std.sys.Fs.list(tmp.path())?
+        assert names.len() == 1
+    }
+}
+
+test "load falls back to defaults on corrupt file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wigglet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.write_text(settings_file_path(tmp.path()), "{{{")?
+        assert Settings.load(tmp.path()) == Settings {}
+    }
+}
+
+test "load falls back to defaults when file is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wigglet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert Settings.load(tmp.path()) == Settings {}
+    }
+}
+
+test "a settings cell keeps every value at its bounds" {
+    let low = Settings { interval_ms: 50, amplitude_px: 1, check_updates: false, check_interval_hours: 1 }
+    let high = Settings { interval_ms: 1000, amplitude_px: 50, check_interval_hours: 168, autostart: true, start_enabled: true }
+    let cell = SettingsCell.new(low)
+    assert cell.load() == low
+    cell.store(high)
+    assert cell.load() == high
+    cell.store(SAMPLE)
+    assert cell.load() == SAMPLE
+}
+
+test "the check interval choices map both ways" {
+    assert check_hours_at(check_hours_index(48).to_i64()) == 48
+    assert check_hours_at(check_hours_index(7).to_i64()) == DEFAULT_CHECK_INTERVAL_HOURS
+    assert check_hours_at(-1) == DEFAULT_CHECK_INTERVAL_HOURS
+    assert check_hours_at(4) == DEFAULT_CHECK_INTERVAL_HOURS
+}

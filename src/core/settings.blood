@@ -1,0 +1,234 @@
+/// Persistent user settings, kept as JSON in the per-OS configuration directory.
+///
+/// Precedence: defaults, then `settings.json`, then explicit command-line flags (applied by the
+/// caller). A missing or corrupt file silently gives the defaults, so a bad hand edit can never
+/// make the application unlaunchable.
+namespace wigglet
+
+pub const DEFAULT_CHECK_INTERVAL_HOURS: u32 = 24
+
+/// Bounds enforced on load and by the settings window, whose sliders use the same range.
+pub const MIN_INTERVAL_MS: u64 = 50
+pub const MAX_INTERVAL_MS: u64 = 1000
+pub const MIN_AMPLITUDE_PX: i32 = 1
+pub const MAX_AMPLITUDE_PX: i32 = 50
+/// One week.
+pub const MAX_CHECK_INTERVAL_HOURS: u32 = 168
+
+const SETTINGS_FILE_NAME: str = "settings.json"
+const MAX_SETTINGS_BYTES: u64 = 4096
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Settings {
+    /// Scheduler tick interval in milliseconds.
+    pub interval_ms: u64 = wigglet.config.DEFAULT_TICK_INTERVAL_MS
+    /// Cursor jitter amplitude in pixels.
+    pub amplitude_px: i32 = wigglet.config.DEFAULT_MAX_DELTA_PX
+    /// When false, updates are only checked when the user asks.
+    pub check_updates: bool = true
+    /// Hours between automatic update checks.
+    pub check_interval_hours: u32 = DEFAULT_CHECK_INTERVAL_HOURS
+    /// Copy of the OS login-item state; the OS is the source of truth.
+    pub autostart: bool = false
+    /// Whether the jiggler is enabled at launch.
+    pub start_enabled: bool = false
+}
+
+pub fn Settings.clamped(s: Settings) -> Settings {
+    let hours = if s.check_interval_hours == 0 { DEFAULT_CHECK_INTERVAL_HOURS } else { s.check_interval_hours }
+    Settings {
+        interval_ms: std.num.clamp(s.interval_ms, MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+        amplitude_px: std.num.clamp(s.amplitude_px, MIN_AMPLITUDE_PX, MAX_AMPLITUDE_PX)
+        check_interval_hours: std.num.min(hours, MAX_CHECK_INTERVAL_HOURS)
+        ..s
+    }
+}
+
+/// The configuration directory, or `.None` when its environment variable is missing:
+///   macOS:   `~/Library/Application Support/Wigglet`
+///   Windows: `%APPDATA%\Wigglet`
+///   Linux:   `$XDG_CONFIG_HOME/wigglet` or `~/.config/wigglet`
+pub fn default_config_dir() -> Option<str> needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => {
+            let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+            .Some("$home/Library/Application Support/Wigglet")
+        }
+        .Windows => {
+            let .Some(appdata) = std.sys.Env.var("APPDATA") else { return .None }
+            .Some("$appdata\\Wigglet")
+        }
+        _ => {
+            if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(xdg) { return .Some("$xdg/wigglet") }
+            let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+            .Some("$home/.config/wigglet")
+        }
+    }
+}
+
+pub fn settings_file_path(dir: str) -> str {
+    let sep = if std.os.target() is .Windows { "\\" } else { "/" }
+    "$dir$sep$SETTINGS_FILE_NAME"
+}
+
+/// Loads the settings kept in `dir`; any error gives the defaults.
+pub fn Settings.load(dir: str) -> Settings needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_regular_bounded(settings_file_path(dir), MAX_SETTINGS_BYTES)? } catch {
+        std.sys.IoError { .. } => return Settings {}
+    }
+    Settings.parse(text) ?? Settings {}
+}
+
+/// Parses and clamps settings. Unknown keys are ignored so files from newer versions still load;
+/// invalid input gives `.None`.
+pub fn Settings.parse(text: [u8]) -> Option<Settings> {
+    try { .Some(read_settings(text)?.clamped()) } catch { std.json.Bad { .. } => .None }
+}
+
+const KEYS: [str; 6] =
+    ["interval_ms", "amplitude_px", "check_updates", "check_interval_hours", "autostart", "start_enabled"]
+
+fn key_index(key: [u8]) -> Option<u64> {
+    for i in 0..KEYS.len() {
+        if std.json.key_eq(key, KEYS[i]) { return .Some(i) }
+    }
+    .None
+}
+
+fn read_settings(text: [u8]) -> Settings fails { std.json.Bad } {
+    let s = Settings {}
+    let seen: [bool; 6] = [false; 6]
+    let p = std.json.Pull.new(text)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let .Some(i) = key_index(key) else {
+            p.skip_value()?
+            continue
+        }
+        if seen[i] { fail bad(p, "a key that is not repeated") }
+        seen[i] = true
+        match i {
+            0 => { s.interval_ms = read_u64(mut p)? }
+            1 => { s.amplitude_px = read_i32(mut p)? }
+            2 => { s.check_updates = p.read_bool()? }
+            3 => { s.check_interval_hours = read_u32(mut p)? }
+            4 => { s.autostart = p.read_bool()? }
+            _ => { s.start_enabled = p.read_bool()? }
+        }
+    }
+    if !p.at_end() { fail bad(p, "the end of the document") }
+    s
+}
+
+fn bad(p: std.json.Pull, expected: str) -> std.json.Bad {
+    std.json.Bad { at: p.offset(), field: .None, expected: expected.clone(), found: .Other }
+}
+
+/// The text of a number, whether it is written as one or quoted.
+fn read_number(mut p: std.json.Pull) -> [u8] fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Number => p.read_raw()?
+        .Str => p.read_str_raw()?
+        _ => fail bad(p, "an integer")
+    }
+}
+
+/// The integral value of a number written with a fraction or an exponent (`2.5e2`).
+fn whole(text: [u8]) -> Option<f64> {
+    let x = try { std.num.parse_f64_bytes(text)? } catch { std.Malformed { .. } => return .None }
+    if x.round() == x && x >= -9.0e15 && x <= 9.0e15 { .Some(x) } else { .None }
+}
+
+fn read_u64(mut p: std.json.Pull) -> u64 fails { std.json.Bad } {
+    let text = read_number(mut p)?
+    if wigglet.integers.parse_u64(text) is .Some(n) { return n }
+    if whole(text) is .Some(x) { if x >= 0.0 { return x.to_u64() } }
+    fail bad(p, "an unsigned integer")
+}
+
+fn read_u32(mut p: std.json.Pull) -> u32 fails { std.json.Bad } {
+    let n = read_u64(mut p)?
+    if n > std.u32.MAX.to_u64() { fail bad(p, "a 32-bit unsigned integer") }
+    n.to_u32()
+}
+
+fn read_i32(mut p: std.json.Pull) -> i32 fails { std.json.Bad } {
+    let text = read_number(mut p)?
+    if wigglet.integers.parse_i32(text) is .Some(n) { return n }
+    if whole(text) is .Some(x) { if x >= -2147483648.0 && x <= 2147483647.0 { return x.to_i32() } }
+    fail bad(p, "a 32-bit integer")
+}
+
+/// The settings as JSON indented by two spaces, without a trailing newline.
+pub fn Settings.to_json(s: Settings) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(192)
+    std.json.encode_pretty_into(s, std.json.PrettyOptions {}, mut out)
+    out
+}
+
+/// Saves the settings in `dir` through a temporary file and a rename, so a crash can never
+/// corrupt the previous ones.
+pub fn Settings.save(s: Settings, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = settings_file_path(dir)
+    let text = s.to_json()
+    try { std.sys.Fs.write_atomic(path, text)? } catch {
+        // Some file systems refuse the rename; overwrite the file directly there.
+        std.sys.IoError { .. } => overwrite(path, text)?
+    }
+}
+
+fn overwrite(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// The choices the settings window offers for [[Settings.check_interval_hours]].
+pub const CHECK_HOURS: [u32; 4] = [6, 12, 24, 48]
+
+/// Where `hours` is in [[CHECK_HOURS]], or where the default is when it is not a choice.
+pub fn check_hours_index(hours: u32) -> u64 {
+    let default_index: u64 = 0
+    for i in 0..CHECK_HOURS.len() {
+        if CHECK_HOURS[i] == hours { return i }
+        if CHECK_HOURS[i] == DEFAULT_CHECK_INTERVAL_HOURS { default_index = i }
+    }
+    default_index
+}
+
+/// The choice at `index`, or the default for the negative index of "no selection".
+pub fn check_hours_at(index: i64) -> u32 {
+    if index < 0 || index >= CHECK_HOURS.len().to_i64() { DEFAULT_CHECK_INTERVAL_HOURS } else { CHECK_HOURS[index.to_u64()] }
+}
+
+/// Clamped settings that threads read and replace as a whole. The bounds let all six values share
+/// one atomic word, so a reader never waits or sees half of a change.
+pub struct SettingsCell { priv bits: std.sync.Atomic<u64> }
+
+pub fn SettingsCell.new(s: Settings) -> SettingsCell { SettingsCell { bits: std.sync.Atomic.new<u64>(pack(s.clamped())) } }
+
+pub fn SettingsCell.load(c: SettingsCell) -> Settings { unpack(c.bits.load(.SeqCst)) }
+
+pub fn SettingsCell.store(c: SettingsCell, s: Settings) { c.bits.store(pack(s.clamped()), .SeqCst) }
+
+fn pack(s: Settings) -> u64 {
+    s.interval_ms
+        | s.amplitude_px.to_u64() << 16
+        | s.check_interval_hours.to_u64() << 24
+        | flag(s.check_updates) << 32
+        | flag(s.autostart) << 33
+        | flag(s.start_enabled) << 34
+}
+
+fn flag(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+fn unpack(bits: u64) -> Settings {
+    Settings {
+        interval_ms: bits & 0xFFFF
+        amplitude_px: (bits >> 16 & 0xFF).to_i32()
+        check_interval_hours: (bits >> 24 & 0xFF).to_u32()
+        check_updates: bits >> 32 & 1 == 1
+        autostart: bits >> 33 & 1 == 1
+        start_enabled: bits >> 34 & 1 == 1
+    }
+}

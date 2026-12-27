@@ -1,0 +1,324 @@
+/// The `wigglet-bench` program: `wigglet-bench <case> <iters> [path]` times one part of the real
+/// application and prints a JSON line with the time and a checksum of what it computed. The cases
+/// and the checksum are the same in every implementation, so they can be compared.
+namespace wigglet.bench
+
+const SEED: u64 = 42
+const AMPLITUDE_PX: i32 = 5
+const TICKER_INTERVAL_MS: u64 = 50
+
+const SETTINGS_TEXT: str = "{\n  \"interval_ms\": 250,\n  \"amplitude_px\": 9,\n  \"check_updates\": false,\n  \"check_interval_hours\": 6,\n  \"autostart\": true,\n  \"start_enabled\": true\n}"
+
+const VERSIONS: [str; 8] =
+    ["1.2.3", "v1.2.4", "v2.0.0-beta.1", "1.2.3+build.7", "0.9.9", "abc", "1.2.3.4", "v10.20.30"]
+
+const CURRENT_VERSION: wigglet.Version = wigglet.Version { major: 1, minor: 2, patch: 3 }
+
+@derive(Copy)
+struct Checksum { acc: u64 = 0 }
+
+@overflow(wrap)
+fn Checksum.mix(mut c: Checksum, v: u64) { c.acc = (c.acc.rotate_left(5) ^ v) * 0x9E3779B97F4A7C15 }
+
+fn Checksum.mix_signed(mut c: Checksum, v: i32) { c.mix(v.to_i64().to_u64()) }
+
+fn Checksum.mix_bool(mut c: Checksum, v: bool) { c.mix(if v { 1 } else { 0 }) }
+
+/// How long the loop took and what it computed.
+@derive(Copy)
+struct Measured { ns: u64, sum: Checksum, lateness: Option<Lateness> = .None }
+
+@derive(Copy)
+struct Lateness { mean_us: f64, max_us: f64 }
+
+@derive(Copy, Show)
+enum BenchError { UnknownCase, MissingArgument, InvalidIterations, CaseFailed }
+
+/// The in-memory pointer of the tick cases.
+service MemoryPointer {
+    fn at() -> wigglet.Point
+    fn moves() -> u64
+}
+
+layer MemoryMouse: wigglet.MouseMover, MemoryPointer {
+    let x: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(100)
+    let y: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(100)
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn position() -> wigglet.Point { wigglet.Point { x: x.load(.Relaxed), y: y.load(.Relaxed) } }
+    fn move_to(target: wigglet.Point) {
+        x.store(target.x, .Relaxed)
+        y.store(target.y, .Relaxed)
+        count.store(count.load(.Relaxed) + 1, .Relaxed)
+    }
+    fn at() -> wigglet.Point { wigglet.Point { x: x.load(.Relaxed), y: y.load(.Relaxed) } }
+    fn moves() -> u64 { count.load(.Relaxed) }
+}
+
+fn since(start: u64) -> u64 { std.perf.now_ns() - start }
+
+fn jitter(iters: u64) -> Measured {
+    let gen = wigglet.Jitter.new(SEED)
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for _ in 0..iters {
+        let p = gen.next_offset(AMPLITUDE_PX)
+        sum.mix_signed(p.x)
+        sum.mix_signed(p.y)
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn tick(iters: u64) -> Measured needs { wigglet.MouseMover, MemoryPointer } {
+    let control = wigglet.JigglerControl.new(AMPLITUDE_PX)
+    control.state.set_enabled(true)
+    let jiggler = wigglet.Jiggler.new(SEED)
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for _ in 0..iters {
+        jiggler.tick(control)
+        let p = MemoryPointer.at()
+        sum.mix_signed(p.x)
+        sum.mix_signed(p.y)
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn tick_disabled(iters: u64) -> Measured needs { wigglet.MouseMover, MemoryPointer } {
+    let control = wigglet.JigglerControl.new(AMPLITUDE_PX)
+    let jiggler = wigglet.Jiggler.new(SEED)
+    let start = std.perf.now_ns()
+    for _ in 0..iters { jiggler.tick(control) }
+    let ns = since(start)
+    let sum = Checksum {}
+    sum.mix(MemoryPointer.moves())
+    Measured { ns, sum }
+}
+
+fn toggle(iters: u64) -> Measured {
+    let state = wigglet.AppState.disabled()
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for _ in 0..iters { sum.mix_bool(state.toggle()) }
+    Measured { ns: since(start), sum }
+}
+
+fn toggle_many(state: wigglet.AppState, n: u64) {
+    for _ in 0..n { let _ = state.toggle() }
+}
+
+fn toggle_contended(iters: u64) -> Measured needs { std.tasks.Tasks } {
+    let state = wigglet.AppState.disabled()
+    let start = std.perf.now_ns()
+    scope {
+        let a = fork { toggle_many(state, iters / 4) }
+        let b = fork { toggle_many(state, iters / 4) }
+        let c = fork { toggle_many(state, iters / 4) }
+        let d = fork { toggle_many(state, iters / 4) }
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
+    }
+    let ns = since(start)
+    let sum = Checksum {}
+    sum.mix_bool(state.is_enabled())
+    Measured { ns, sum }
+}
+
+fn settings_parse(iters: u64) -> Measured fails { BenchError } {
+    let text: [u8] = SETTINGS_TEXT
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for _ in 0..iters {
+        let .Some(s) = wigglet.Settings.parse(text[0..std.u64.black_box(text.len())]) else { fail .CaseFailed }
+        sum.mix(s.interval_ms)
+        sum.mix_signed(s.amplitude_px)
+        sum.mix_bool(s.check_updates)
+        sum.mix(s.check_interval_hours.to_u64())
+        sum.mix_bool(s.autostart)
+        sum.mix_bool(s.start_enabled)
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn varied_settings(i: u64) -> wigglet.Settings {
+    wigglet.Settings {
+        interval_ms: 50 + i % 951
+        amplitude_px: 9
+        check_updates: false
+        check_interval_hours: 6
+        autostart: true
+        start_enabled: true
+    }
+}
+
+fn settings_json(iters: u64) -> Measured {
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for i in 0..iters {
+        let text = varied_settings(i).to_json()
+        let bytes = text.view_of()
+        sum.mix(bytes.len())
+        sum.mix(bytes[bytes.len() - 1].to_u64())
+        sum.mix(bytes[19].to_u64())
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn settings_file(iters: u64, dir: str) -> Measured needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for i in 0..iters {
+        varied_settings(i).save(dir)?
+        sum.mix(wigglet.Settings.load(dir).interval_ms)
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn version(iters: u64) -> Measured {
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for i in 0..iters {
+        if wigglet.Version.parse(VERSIONS[i % 8]) is .Some(v) {
+            sum.mix(v.major.to_u64())
+            sum.mix(v.minor.to_u64())
+            sum.mix(v.patch.to_u64())
+            sum.mix_bool(v.is_newer(CURRENT_VERSION))
+        } else {
+            sum.mix(std.u64.MAX)
+        }
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn release_parse(iters: u64, path: str) -> Measured needs { std.sys.Fs } fails { std.sys.IoError, BenchError } {
+    let body = std.sys.Fs.read(path)?
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for _ in 0..iters {
+        let .Some(release) = wigglet.Release.parse(body) else { fail .CaseFailed }
+        sum.mix(release.tag.len())
+        sum.mix(release.html_url.len())
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn args(iters: u64) -> Measured fails { BenchError } {
+    let argv: [str; 4] = ["--interval", "250", "--amplitude", "9"]
+    let sum = Checksum {}
+    let start = std.perf.now_ns()
+    for _ in 0..iters {
+        let options = try { wigglet.config.parse_args(argv[0..std.u64.black_box(4)])? } catch { _ => fail .CaseFailed }
+        sum.mix(options.interval_ms)
+        sum.mix_signed(options.amplitude_px)
+    }
+    Measured { ns: since(start), sum }
+}
+
+fn pointer_pos(iters: u64) -> Measured needs { wigglet.MouseMover } {
+    let start = std.perf.now_ns()
+    for _ in 0..iters { let _ = std.i32.black_box(wigglet.MouseMover.position().x) }
+    Measured { ns: since(start), sum: Checksum {} }
+}
+
+/// The application's own schedule and tick; the lateness of a tick counts from the loop's start.
+fn ticker(iters: u64) -> Measured needs { wigglet.MouseMover, MemoryPointer, std.sys.Clock } {
+    let control = wigglet.JigglerControl.new(AMPLITUDE_PX)
+    control.state.set_enabled(true)
+    let jiggler = wigglet.Jiggler.new(SEED)
+    let sum = Checksum {}
+    let total_us: f64 = 0.0
+    let max_us: f64 = 0.0
+    let start = std.perf.now_ns()
+    let schedule = wigglet.Schedule.start()
+    for k in 1..=iters {
+        schedule.wait(TICKER_INTERVAL_MS)
+        jiggler.tick(control)
+        let late_ns = std.perf.now_ns().to_i64() - (start + k * TICKER_INTERVAL_MS * 1_000_000).to_i64()
+        let late_us = late_ns.to_f64() / 1000.0
+        total_us += late_us
+        max_us = if late_us > max_us { late_us } else { max_us }
+        let p = MemoryPointer.at()
+        sum.mix_signed(p.x)
+        sum.mix_signed(p.y)
+    }
+    let mean_us = total_us / std.num.max(iters, 1).to_f64()
+    Measured { ns: since(start), sum, lateness: .Some(Lateness { mean_us, max_us }) }
+}
+
+fn update_check(iters: u64) -> Measured needs { wigglet.HttpClient } fails { BenchError } {
+    let start = std.perf.now_ns()
+    for _ in 0..iters {
+        if (try wigglet.fetch_latest_release("0.0.1")).is_err() { fail .CaseFailed }
+    }
+    Measured { ns: since(start), sum: Checksum {} }
+}
+
+fn measure(name: str, iters: u64, path: Option<str>) -> Measured
+    needs { std.sys.Fs, wigglet.MouseMover, wigglet.HttpClient, std.tasks.Tasks } fails { BenchError, std.sys.IoError } {
+    match name {
+        "jitter" => jitter(iters)
+        "toggle" => toggle(iters)
+        "toggle_contended" => toggle_contended(iters)
+        "settings_parse" => settings_parse(iters)?
+        "settings_json" => settings_json(iters)
+        "settings_file" => settings_file(iters, required(path)?)?
+        "version" => version(iters)
+        "release_parse" => release_parse(iters, required(path)?)?
+        "args" => args(iters)?
+        "pointer_pos" => pointer_pos(iters)
+        "update_check" => update_check(iters)?
+        _ => fail .UnknownCase
+    }
+}
+
+fn required(path: Option<str>) -> str fails { BenchError } {
+    let .Some(p) = path else { fail .MissingArgument }
+    p.clone()
+}
+
+fn report(name: str, iters: u64, m: Measured) -> str {
+    let line = "{\"case\":\"$name\",\"iters\":$iters,\"ns\":${m.ns},\"checksum\":\""
+    std.text.push_hex_u64(mut line, m.sum.acc, 16)
+    line.push("\"")
+    if m.lateness is .Some(l) {
+        line.push(",\"mean_late_us\":")
+        std.text.push_f64(mut line, l.mean_us, 3)
+        line.push(",\"max_late_us\":")
+        std.text.push_f64(mut line, l.max_us, 3)
+    }
+    line.push("}\n")
+    line
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
+    let argv = std.os.args()
+    if argv.len() < 2 { fail .MissingArgument }
+    let name: view str = argv[0]
+    let .Some(iters) = wigglet.integers.parse_u64(argv[1]) else { fail .InvalidIterations }
+    let path = argv.get_cloned(2)
+    let measured = match name {
+        "tick" => provide { MemoryMouse } { tick(iters) }
+        "tick_disabled" => provide { MemoryMouse } { tick_disabled(iters) }
+        "ticker" => provide { MemoryMouse } { ticker(iters) }
+        _ => match std.os.target() {
+            .MacOs => provide { std.tasks.PoolTasks, wigglet.macos.System, wigglet.macos.Mouse, wigglet.macos.NativeHttp } {
+                measure(name, iters, path)?
+            }
+            .Windows => provide { std.tasks.PoolTasks, wigglet.windows.System, wigglet.windows.Mouse, wigglet.windows.NativeHttp } {
+                measure(name, iters, path)?
+            }
+            _ => provide { std.tasks.PoolTasks, wigglet.linux.System, wigglet.linux.NativeHttp } {
+                // Only the pointer case needs a display, so the others also run without one.
+                if name == "pointer_pos" {
+                    let .Some(display) = wigglet.linux.X11.open_display(0) else { fail .CaseFailed }
+                    defer { let _ = wigglet.linux.X11.close_display(display) }
+                    provide { wigglet.linux.Mouse(display) } { pointer_pos(iters) }
+                } else {
+                    provide { MemoryMouse } { measure(name, iters, path)? }
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out(report(name, iters, measured))?
+}

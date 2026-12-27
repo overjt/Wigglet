@@ -1,0 +1,86 @@
+namespace wigglet
+
+/// Runs `body` with a fresh application that has no settings directory.
+fn with_app(settings: Settings, body: App -> ()) {
+    body(App.new(settings, .None))
+}
+
+test "the hotkey does nothing before startup completes" {
+    provide { Recorder } {
+        with_app(Settings {}) { app =>
+            app.toggle()
+            assert !app.control.state.is_enabled()
+            app.start()
+            app.toggle()
+            assert app.control.state.is_enabled()
+            app.stop()
+            app.toggle()
+            assert app.control.state.is_enabled()
+        }
+        assert Recording.tray() == [true]
+    }
+}
+
+test "start_enabled turns the jiggler and the tray on" {
+    provide { Recorder } {
+        with_app(Settings { start_enabled: true }) { app =>
+            app.start()
+            assert app.control.state.is_enabled()
+        }
+        assert Recording.tray() == [true]
+    }
+}
+
+test "applied settings are clamped and saved" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wigglet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = App.new(Settings {}, .Some(tmp.path().clone()))
+        assert app.apply_settings(Settings { interval_ms: 5000, amplitude_px: 12 })
+        let want = Settings { interval_ms: 1000, amplitude_px: 12 }
+        assert app.settings() == want
+        assert Settings.load(tmp.path()) == want
+    }
+}
+
+test "the schedule keeps fixed multiples and resynchronizes when late" {
+    provide { std.sys.Clock.Test } {
+        let s = Schedule.start()
+        s.wait(50)
+        assert std.sys.Clock.now() == 50_000_000
+        std.sys.Clock.Test.advance(std.time.millis(20))
+        s.wait(50)
+        assert std.sys.Clock.now() == 100_000_000
+        std.sys.Clock.Test.advance(std.time.millis(500))
+        s.wait(50)
+        assert std.sys.Clock.now() == 600_000_000
+        s.wait(50)
+        assert std.sys.Clock.now() == 650_000_000
+    }
+}
+
+test "a manual check that finds nothing shows a notice for six seconds" {
+    provide { Recorder, std.sys.Clock.Test, CannedHttp(200, RELEASE) } {
+        with_app(Settings {}) { app => app.check_for_updates("1.2.0", true) }
+        assert Recording.notices() == [.Some("Up to date"), .None]
+        assert Recording.statuses() == [.Some("You're up to date")]
+        assert std.sys.Clock.now() == 6_000_000_000
+    }
+}
+
+test "an automatic check stays quiet unless there is a new version" {
+    provide { Recorder, std.sys.Clock.Test, CannedHttp(0, "") } {
+        with_app(Settings {}) { app => app.check_for_updates("1.2.0", false) }
+        assert Recording.notices().len() == 0
+        assert Recording.statuses().len() == 0
+    }
+}
+
+test "a new version is announced and stays" {
+    provide { Recorder, std.sys.Clock.Test, CannedHttp(200, RELEASE) } {
+        with_app(Settings {}) { app => app.check_for_updates("1.0.0", true) }
+        assert Recording.notices() == [.Some("New version v1.2.0")]
+        assert Recording.statuses() == [.Some("New version v1.2.0 available")]
+        assert std.sys.Clock.now() == 0
+    }
+}

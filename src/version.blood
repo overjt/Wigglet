@@ -1,0 +1,5 @@
+/// The application version. Release builds go through `build.sh`, which compiles a staged copy of
+/// the sources with this constant replaced; a plain `blood build` reports `dev`.
+namespace wigglet
+
+pub const BUILD_VERSION: str = "dev"

@@ -1,0 +1,101 @@
+/// The AppKit classes and messages behind the menu bar item, its menu and the settings window.
+namespace wigglet.macos
+
+@target(os: "macos")
+shareable extern service AppKit {
+    @objc_class("NSApplication") fn application_class() -> Obj
+    @objc("sharedApplication") fn application(cls: Obj) -> Obj
+    @objc("setActivationPolicy:") fn set_activation_policy(app: Obj, policy: i64) -> bool
+    @objc("activateIgnoringOtherApps:") fn activate(app: Obj, flag: bool)
+    @objc("finishLaunching") fn finish_launching(app: Obj)
+    @objc("run") fn run(app: Obj)
+    @objc("terminate:") fn terminate(app: Obj, sender: Option<Obj>)
+
+    @objc_class("NSStatusBar") fn status_bar_class() -> Obj
+    @objc("systemStatusBar") fn system_status_bar(cls: Obj) -> Obj
+    @objc("statusItemWithLength:") fn status_item(bar: Obj, length: f64) -> Option<Obj>
+    @objc("retain") fn retain(obj: Obj) -> Obj
+    @objc("button") fn status_button(item: Obj) -> Option<Obj>
+    @objc("setImage:") fn set_image(button: Obj, image: Obj)
+    @objc("setToolTip:") fn set_tool_tip(view: Obj, text: Obj)
+
+    @objc_class("NSImage") fn image_class() -> Obj
+    @objc("initWithData:") fn init_image(raw: Obj, data: Obj) -> Option<Obj>
+    @objc("setSize:") fn set_size(image: Obj, move size: CgSize)
+    @objc("setTemplate:") fn set_template(image: Obj, flag: bool)
+
+    @objc_class("NSMenu") fn menu_class() -> Obj
+    @objc("setMenu:") fn set_menu(item: Obj, menu: Obj)
+    @objc("addItem:") fn add_item(menu: Obj, item: Obj)
+    @objc_class("NSMenuItem") fn menu_item_class() -> Obj
+    @objc("separatorItem") fn separator_item(cls: Obj) -> Obj
+    @objc("initWithTitle:action:keyEquivalent:") fn init_menu_item(raw: Obj, title: Obj, action: Sel, key: Obj) -> Obj
+    @objc("setTitle:") fn set_title(obj: Obj, title: Obj)
+    @objc("setTarget:") fn set_target(control: Obj, target: Obj)
+    @objc("setAction:") fn set_action(control: Obj, action: Sel)
+    @objc("setHidden:") fn set_hidden(item: Obj, flag: bool)
+
+    @objc_class("NSWorkspace") fn workspace_class() -> Obj
+    @objc("sharedWorkspace") fn workspace(cls: Obj) -> Obj
+    @objc("openURL:") fn open_url(workspace: Obj, url: Obj) -> bool
+
+    @objc_class("NSWindow") fn window_class() -> Obj
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    fn init_window(raw: Obj, move content: CgRect, style: u64, backing: u64, defer_creation: bool) -> Obj
+    @objc("setReleasedWhenClosed:") fn set_released_when_closed(window: Obj, flag: bool)
+    @objc("setContentView:") fn set_content_view(window: Obj, view: Obj)
+    @objc("setAppearance:") fn set_appearance(window: Obj, appearance: Obj)
+    @objc("makeKeyAndOrderFront:") fn show_window(window: Obj, sender: Option<Obj>)
+    @objc_class("NSAppearance") fn appearance_class() -> Obj
+    @objc("appearanceNamed:") fn appearance(cls: Obj, name: Obj) -> Option<Obj>
+
+    @objc("initWithFrame:") fn init_view(raw: Obj, move frame: CgRect) -> Obj
+    @objc("addSubview:") fn add_subview(view: Obj, child: Obj)
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") fn set_autoresizing_constraints(view: Obj, flag: bool)
+    @objc_class("NSVisualEffectView") fn effect_view_class() -> Obj
+    @objc("setBlendingMode:") fn set_blending_mode(view: Obj, mode: i64)
+    @objc("setMaterial:") fn set_material(view: Obj, material: i64)
+    @objc("setState:") fn set_state(obj: Obj, state: i64)
+
+    @objc_class("NSStackView") fn stack_class() -> Obj
+    @objc("setOrientation:") fn set_orientation(stack: Obj, orientation: i64)
+    @objc("setSpacing:") fn set_spacing(stack: Obj, spacing: f64)
+    @objc("setEdgeInsets:") fn set_edge_insets(stack: Obj, move insets: EdgeInsets)
+    @objc("addArrangedSubview:") fn add_arranged(stack: Obj, view: Obj)
+    @objc_class("NSLayoutConstraint") fn constraint_class() -> Obj
+    @objc("constraintsWithVisualFormat:options:metrics:views:")
+    fn constraints(cls: Obj, format: Obj, options: u64, metrics: Option<Obj>, views: Obj) -> Obj
+    @objc("addConstraints:") fn add_constraints(view: Obj, constraints: Obj)
+
+    @objc_class("NSTextField") fn text_field_class() -> Obj
+    @objc("labelWithString:") fn label(cls: Obj, text: Obj) -> Obj
+    @objc("setStringValue:") fn set_text(field: Obj, text: Obj)
+    @objc_class("NSFont") fn font_class() -> Obj
+    @objc("boldSystemFontOfSize:") fn bold_font(cls: Obj, size: f64) -> Obj
+    @objc("setFont:") fn set_font(field: Obj, font: Obj)
+    @objc_class("NSBox") fn box_class() -> Obj
+    @objc("setBoxType:") fn set_box_type(box: Obj, kind: u64)
+
+    @objc_class("NSSlider") fn slider_class() -> Obj
+    @objc("setMinValue:") fn set_min(slider: Obj, value: f64)
+    @objc("setMaxValue:") fn set_max(slider: Obj, value: f64)
+    @objc("setDoubleValue:") fn set_value(slider: Obj, value: f64)
+    @objc("doubleValue") fn value(slider: Obj) -> f64
+
+    @objc_class("NSButton") fn button_class() -> Obj
+    @objc("checkboxWithTitle:target:action:") fn checkbox(cls: Obj, title: Obj, target: Obj, action: Sel) -> Obj
+    @objc("buttonWithTitle:target:action:") fn button(cls: Obj, title: Obj, target: Obj, action: Sel) -> Obj
+    @objc("setEnabled:") fn set_enabled(control: Obj, flag: bool)
+    @objc("state") fn state(button: Obj) -> i64
+
+    @objc_class("NSPopUpButton") fn popup_class() -> Obj
+    @objc("initWithFrame:pullsDown:") fn init_popup(raw: Obj, move frame: CgRect, pulls_down: bool) -> Obj
+    @objc("addItemWithTitle:") fn add_popup_item(popup: Obj, title: Obj)
+    @objc("indexOfSelectedItem") fn selected_index(popup: Obj) -> i64
+    @objc("selectItemAtIndex:") fn select_index(popup: Obj, index: i64)
+
+    @objc("mainAppService") fn login_item(cls: Obj) -> Obj
+    @objc("status") fn login_item_status(service: Obj) -> i64
+    @objc("registerAndReturnError:") fn register_login_item(service: Obj, error: u64) -> bool
+    @objc("unregisterAndReturnError:") fn unregister_login_item(service: Obj, error: u64) -> bool
+}
