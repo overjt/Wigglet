@@ -15,7 +15,7 @@ permissions:
 
 # The compiler version comes from the `toolchain` pin in package.blood.
 jobs:
-  build_linux:
+  build_linux_arch:
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +90,16 @@ jobs:
           name: wigglet-${{ env.VERSION }}-linux-${{ matrix.arch }}
           path: build/
           if-no-files-found: error
+
+  # The check that the protection of `master` requires, for both architectures. Without `always()` a
+  # failed build would skip this job, and GitHub accepts a skipped check.
+  build_linux:
+    if: always()
+    needs: build_linux_arch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every architecture
+        run: test "${{ needs.build_linux_arch.result }}" = success
 
   build_windows:
     runs-on: windows-latest
