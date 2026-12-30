@@ -1,5 +1,6 @@
 /// HTTPS through libcurl, which verifies the certificate and the host name against the system's
-/// certificate store.
+/// certificate store. The AppImage brings its own libcurl, which only knows where Debian keeps that
+/// store, so its launcher names the file in `WIGGLET_CA_FILE` and [[run]] passes it on.
 namespace wigglet.linux
 
 @repr(transparent) @derive(Copy)
@@ -32,6 +33,7 @@ const OPT_TIMEOUT: i32 = 13
 const OPT_FOLLOW_LOCATION: i32 = 52
 const OPT_SSL_VERIFY_PEER: i32 = 64
 const OPT_SSL_VERIFY_HOST: i32 = 81
+const OPT_CA_INFO: i32 = 10065
 /// Without it libcurl may use SIGALRM for timeouts, which is unsafe with threads.
 const OPT_NO_SIGNAL: i32 = 99
 const INFO_RESPONSE_CODE: i32 = 0x200002
@@ -48,7 +50,8 @@ fn curl_write(data: std.ffi.Ptr<u8>, size: u64, count: u64, body: u64) -> u64 {
     len
 }
 
-pub layer NativeHttp: wigglet.HttpClient needs { LibCurl } {
+/// With `.None`, libcurl uses the certificate store it was built for.
+pub layer NativeHttp(ca_file: Option<str>): wigglet.HttpClient needs { LibCurl } {
     fn get(url: str, headers: Vec<wigglet.HttpHeader>) -> wigglet.HttpResponse fails { wigglet.CheckError } {
         let .Some(curl) = LibCurl.easy_init() else { fail .NetworkFailed }
         defer LibCurl.cleanup(curl)
@@ -64,6 +67,9 @@ pub layer NativeHttp: wigglet.HttpClient needs { LibCurl } {
         // The defaults, stated because the update check relies on them; a refusal is fatal.
         if LibCurl.set_long(curl, OPT_SSL_VERIFY_PEER, 1) != 0 { fail .NetworkFailed }
         if LibCurl.set_long(curl, OPT_SSL_VERIFY_HOST, 2) != 0 { fail .NetworkFailed }
+        if ca_file is .Some(file) {
+            if LibCurl.set_text(curl, OPT_CA_INFO, c_text(file)) != 0 { fail .NetworkFailed }
+        }
         let _ = LibCurl.set_callback(curl, OPT_WRITE_FUNCTION, LibCurl.on_write())
         let received = std.hot.box_new<std.bytes.Bytes>(std.bytes.Bytes.new())
         let _ = LibCurl.set_pointer(curl, OPT_WRITE_DATA, received)

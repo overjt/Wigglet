@@ -51,14 +51,27 @@ Wigglet from the list and add it back.
 
 ### Linux
 
-Download the **wigglet-linux-amd64** binary from the [latest release](https://github.com/overjt/Wigglet/releases/latest):
+Download the file for your distribution from the [latest release](https://github.com/overjt/Wigglet/releases/latest).
+Each one comes for x86-64 and for ARM64; run `uname -m` if you are not sure which you have.
 
-```bash
-chmod +x wigglet-linux-amd64
-./wigglet-linux-amd64
-```
+| Distribution | x86-64 | ARM64 | Install with |
+| --- | --- | --- | --- |
+| Debian 12+, Ubuntu 24.04+, Linux Mint 22+ | `*_amd64.deb` | `*_arm64.deb` | `sudo apt install ./wigglet_*.deb` |
+| Fedora | `*.x86_64.rpm` | `*.aarch64.rpm` | `sudo dnf install ./wigglet-*.rpm` |
+| openSUSE Tumbleweed | `*.x86_64.rpm` | `*.aarch64.rpm` | `sudo zypper install --allow-unsigned-rpm ./wigglet-*.rpm` |
+| Arch, Manjaro, EndeavourOS | `*-x86_64.pkg.tar.zst` | `*-aarch64.pkg.tar.zst` | `sudo pacman -U ./wigglet-*.pkg.tar.zst` |
+| Others with glibc 2.36+ | `*-x86_64.AppImage` | `*-aarch64.AppImage` | `chmod +x Wigglet-*.AppImage`, then run it |
 
-Requires X11, GTK3, libayatana-appindicator and libcurl at runtime (`libx11-6`, `libxtst6`, `libgtk-3-0`, `libayatana-appindicator3-1`, `libcurl4` or equivalents).
+The packages install the dependencies and add Wigglet to the applications menu.
+The AppImage needs no installation and brings its own libraries. "Start at
+login" remembers where the file is, so tick it again after moving or replacing
+the AppImage.
+
+There is also a bare executable, `wigglet-*-linux-amd64` or `-arm64`. It requires X11, GTK3, libayatana-appindicator and libcurl at runtime (`libx11-6`, `libxtst6`, `libgtk-3-0`, `libayatana-appindicator3-1`, `libcurl4` or equivalents).
+
+Wigglet needs an X11 session. GNOME shows tray icons only with the
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/),
+which Ubuntu includes.
 
 ### Windows
 
@@ -153,6 +166,10 @@ WIGGLET_VERSION=1.2.3 ./build.sh small wigglet
 # macOS bundle and installer, from dist/small/wigglet
 WIGGLET_VERSION=1.2.3 ./build-macos-app.sh
 WIGGLET_VERSION=1.2.3 ./build-macos-dmg.sh
+
+# Linux packages and AppImage, from dist/small/wigglet; the AppImage needs Docker
+WIGGLET_VERSION=1.2.3 ./build-linux-packages.sh
+WIGGLET_VERSION=1.2.3 ./build-linux-appimage.sh
 ```
 
 Linux builds additionally need `libx11-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev

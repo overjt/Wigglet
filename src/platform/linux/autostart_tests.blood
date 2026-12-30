@@ -21,6 +21,22 @@ fn check_autostart(config_dir: str) needs { std.sys.Fs, std.sys.Process } {
 }
 
 test "the autostart entry starts the given program" {
-    let expected = "[Desktop Entry]\nType=Application\nName=Wigglet\nExec=/opt/wigglet\nX-GNOME-Autostart-enabled=true\n"
+    let expected = "[Desktop Entry]\nType=Application\nName=Wigglet\nExec=\"/opt/wigglet\"\nX-GNOME-Autostart-enabled=true\n"
     assert desktop_entry("/opt/wigglet") == expected
+}
+
+test "the autostart entry quotes the program" {
+    assert exec_argument("/home/me/My Apps/Wigglet 100%.AppImage") == "\"/home/me/My Apps/Wigglet 100%%.AppImage\""
+    assert exec_argument("/a$$b") == "\"/a\\\\$$b\""
+    assert exec_argument("/a\"b") == "\"/a\\\\\"b\""
+}
+
+test "an AppImage starts itself at login, not its mounted program" {
+    provide { std.sys.Env.Test } {
+        assert installed_path("/usr/bin/wigglet") == "/usr/bin/wigglet"
+        std.sys.Env.Test.set("APPIMAGE", "/home/me/Wigglet.AppImage")
+        std.sys.Env.Test.set("APPDIR", "/tmp/.mount_Wiggle")
+        assert installed_path("/tmp/.mount_Wiggle/usr/bin/wigglet") == "/home/me/Wigglet.AppImage"
+        assert installed_path("/usr/bin/wigglet") == "/usr/bin/wigglet"
+    }
 }

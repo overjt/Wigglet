@@ -30,6 +30,8 @@ src/
 └── tests/                    # Recording layers used by unit tests
 ```
 
+`packaging/linux/` holds the desktop entry, the icon and the nfpm configuration of the Linux packages, and the AppImage's launcher environment.
+
 Unit tests sit beside the code they test, in `*_tests.blood`.
 
 Icon notes: `src/platform/iconon.png` and `iconoff.png` are the macOS menu bar template images (black glyph, 36x36, the disabled one at 45% alpha); `iconon-white.png`/`iconoff-white.png` are the white variants for Windows/Linux tray bars; `appicon.png` (blue) is used by `build-macos-app.sh` for the bundle icon. Blood cannot embed files, so run `tools/embed-icons.sh` after changing a tray icon.
@@ -61,7 +63,8 @@ blood test              # headless unit tests
 ## CI/CD
 
 `.github/workflows/main.yml`:
-- Ubuntu, Windows and macOS 15 runners each check, test and build natively
+- Ubuntu (x86-64 and arm64), Windows and macOS 15 runners each check, test and build natively
+- The Ubuntu runners also build the .deb, .rpm and Arch packages (`build-linux-packages.sh`, nfpm) and the AppImage (`build-linux-appimage.sh`, in a Debian 12 container so that its libraries run on glibc 2.36)
 - The macOS runner also builds the .app bundle and DMG installer
 - Pushing a `v*.*.*` tag publishes a GitHub release
 

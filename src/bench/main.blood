@@ -308,7 +308,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
             .Windows => provide { std.tasks.PoolTasks, wigglet.windows.System, wigglet.windows.Mouse, wigglet.windows.NativeHttp } {
                 measure(name, iters, path)?
             }
-            _ => provide { std.tasks.PoolTasks, wigglet.linux.System, wigglet.linux.NativeHttp } {
+            _ => provide { std.tasks.PoolTasks, wigglet.linux.System, wigglet.linux.NativeHttp(.None) } {
                 // Only the pointer case needs a display, so the others also run without one.
                 if name == "pointer_pos" {
                     let .Some(display) = wigglet.linux.X11.open_display(0) else { fail .CaseFailed }
