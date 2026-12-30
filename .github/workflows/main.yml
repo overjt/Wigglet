@@ -16,7 +16,16 @@ permissions:
 # The compiler version comes from the `toolchain` pin in package.blood.
 jobs:
   build_linux:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # A fixed release: the binary may need the C library of the system that builds it.
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     env:
       # Blood targets Haswell by default; releases must run on any x86-64 machine.
       BLOOD_CPU: generic
@@ -35,7 +44,16 @@ jobs:
           echo "WIGGLET_VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Set up Blood
+        if: matrix.arch == 'amd64'
         uses: anomalyco/blood/.github/actions/setup-blood@v0.0.24
+
+      # The setup-blood action does not support Linux on arm64; the installer it runs does.
+      - name: Set up Blood (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/v0.0.24/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.24
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Install Linux dependencies
         run: |
@@ -52,14 +70,26 @@ jobs:
       - name: Build for Linux
         run: ./build.sh small wigglet
 
-      - name: Stage artifact
-        run: cp dist/small/wigglet "wigglet-$VERSION-linux-amd64"
+      - name: Create .deb, .rpm and Arch packages
+        run: ./build-linux-packages.sh
 
-      - name: Upload Linux artifact
+      - name: Create AppImage
+        run: ./build-linux-appimage.sh
+
+      - name: Check that the .deb installs and runs
+        run: |
+          sudo apt-get install -y ./build/*.deb
+          test "$(/usr/bin/wigglet --version)" = "$(dist/small/wigglet --version)"
+
+      - name: Stage binary
+        run: cp dist/small/wigglet "build/wigglet-$VERSION-linux-${{ matrix.arch }}"
+
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: wigglet-${{ env.VERSION }}-linux-amd64
-          path: wigglet-${{ env.VERSION }}-linux-amd64
+          name: wigglet-${{ env.VERSION }}-linux-${{ matrix.arch }}
+          path: build/
+          if-no-files-found: error
 
   build_windows:
     runs-on: windows-latest
@@ -169,10 +199,12 @@ jobs:
       - name: Determine version
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: Download Linux artifact
+      - name: Download Linux artifacts
         uses: actions/download-artifact@v4
         with:
-          name: wigglet-${{ env.VERSION }}-linux-amd64
+          pattern: wigglet-${{ env.VERSION }}-linux-*
+          path: linux
+          merge-multiple: true
 
       - name: Download Windows artifact
         uses: actions/download-artifact@v4
@@ -192,8 +224,9 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           files: |
-            wigglet-${{ env.VERSION }}-linux-amd64
+            linux/*
             wigglet-${{ env.VERSION }}-windows-amd64.exe
             wigglet-${{ env.VERSION }}-darwin-arm64
             Wigglet-${{ env.VERSION }}-Installer.dmg

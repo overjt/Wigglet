@@ -1,0 +1,89 @@
+# The .deb, .rpm and Arch packages; build-linux-packages.sh sets the variables.
+name: wigglet
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+version_schema: semver
+release: "1"
+section: utils
+priority: optional
+maintainer: Jonathan Toledo <overjt@users.noreply.github.com>
+description: |-
+  Mouse jiggler that keeps the computer awake
+  Wigglet prevents sleep, screen lock and screensavers by making small mouse
+  movements from the system tray. It needs an X11 session.
+homepage: https://github.com/overjt/Wigglet
+license: MIT
+
+contents:
+  - src: ${PKG_BINARY}
+    dst: /usr/bin/wigglet
+    file_info: { mode: 0755 }
+    expand: true
+  - src: packaging/linux/wigglet.desktop
+    dst: /usr/share/applications/wigglet.desktop
+    file_info: { mode: 0644 }
+  - src: packaging/linux/wigglet.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/wigglet.svg
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/doc/wigglet/copyright
+    file_info: { mode: 0644 }
+    packager: deb
+  - src: LICENSE
+    dst: /usr/share/licenses/wigglet/LICENSE
+    file_info: { mode: 0644 }
+    packager: rpm
+  - src: LICENSE
+    dst: /usr/share/licenses/wigglet/LICENSE
+    file_info: { mode: 0644 }
+    packager: archlinux
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.36)
+      - libx11-6
+      - libxtst6
+      # Ubuntu 24.04 and Debian 13 renamed these three for 64-bit time.
+      - libgtk-3-0t64 | libgtk-3-0
+      - libglib2.0-0t64 | libglib2.0-0
+      - libcurl4t64 | libcurl4
+      - libayatana-appindicator3-1
+    recommends:
+      - ca-certificates
+      - xdg-utils
+  rpm:
+    # Library names instead of package names, which differ between Fedora and openSUSE.
+    depends:
+      # glibc 2.36, for the relative relocations of the executable.
+      - libc.so.6(GLIBC_ABI_DT_RELR)(64bit)
+      - libX11.so.6()(64bit)
+      - libXtst.so.6()(64bit)
+      - libgtk-3.so.0()(64bit)
+      - libgdk-3.so.0()(64bit)
+      - libgobject-2.0.so.0()(64bit)
+      - libglib-2.0.so.0()(64bit)
+      - libayatana-appindicator3.so.1()(64bit)
+      - libcurl.so.4()(64bit)
+    recommends:
+      - ca-certificates
+      - xdg-utils
+  archlinux:
+    depends:
+      - glibc
+      - libx11
+      - libxtst
+      - gtk3
+      - glib2
+      - libayatana-appindicator
+      - curl
+      - xdg-utils
+
+deb:
+  compression: xz
+rpm:
+  group: Applications/System
+  compression: xz
+archlinux:
+  packager: Jonathan Toledo <overjt@users.noreply.github.com>

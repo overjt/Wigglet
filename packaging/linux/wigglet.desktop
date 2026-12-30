@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Wigglet
+GenericName=Mouse Jiggler
+Comment=Keep the computer awake with small mouse movements
+Comment[es]=Mantiene el equipo despierto con pequeños movimientos del ratón
+Exec=wigglet
+Icon=wigglet
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=mouse;jiggler;awake;screensaver;sleep;

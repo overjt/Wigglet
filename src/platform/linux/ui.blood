@@ -234,7 +234,8 @@ pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64)
         std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.hotkey = .Some(hotkey) }
         let _ = Gtk.watch_fd(X11.connection(hotkey_display), IO_IN, MenuCallbacks.hotkey_readable(), ui)
     }
-    provide { Mouse(mouse_display), MainLoop(ui), wigglet.PostedUi, NativeHttp } {
+    let ca_file = std.sys.Env.var_non_empty("WIGGLET_CA_FILE")
+    provide { Mouse(mouse_display), MainLoop(ui), wigglet.PostedUi, NativeHttp(ca_file) } {
         std.sync.Shared.with(app) { a => a.run(seed) { Gtk.main_loop() } }
     }
     let Ui { app: shared, .. } = std.hot.box_into_inner<Ui>(ui)
