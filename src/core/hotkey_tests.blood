@@ -1,0 +1,40 @@
+namespace wigglet
+
+test "every shortcut on offer survives the settings file" {
+    for modifiers in MODIFIER_CHOICES {
+        for i in 0..KEY_CHOICES {
+            let h = Hotkey { modifiers, key: 'A' + i.to_u8() }
+            assert Hotkey.parse(h.to_text()) == .Some(h)
+        }
+    }
+}
+
+test "the settings file spells shortcuts the same on every system" {
+    assert Hotkey { modifiers: MOD_ALT | MOD_SHIFT, key: 'J' }.to_text() == "Alt+Shift+J"
+    assert Hotkey { modifiers: MOD_SHIFT | MOD_SUPER, key: 'K' }.to_text() == "Shift+Super+K"
+}
+
+test "shortcuts are read in any case and order" {
+    let want = Hotkey { modifiers: MOD_SHIFT | MOD_SUPER, key: 'J' }
+    assert Hotkey.parse("cmd+shift+j") == .Some(want)
+    assert Hotkey.parse("J+Win+Shift") == .Some(want)
+}
+
+test "shortcuts that would take over typing are refused" {
+    for text in ["", "J", "Shift+J", "Ctrl+J", "Ctrl+Alt", "Ctrl+Alt+JK", "Ctrl+Alt+J+K", "Ctrl+Alt+1", "Hyper+J"] {
+        assert Hotkey.parse(text) == .None
+    }
+}
+
+test "labels follow the operating system" {
+    let label = Hotkey { modifiers: MOD_CTRL | MOD_ALT, key: 'P' }.label()
+    assert label == if std.os.target() is .MacOs { "⌃⌥P" } else { "Ctrl+Alt+P" }
+}
+
+test "list positions map both ways, and no selection changes nothing" {
+    let h = Hotkey { modifiers: MOD_CTRL | MOD_ALT, key: 'Q' }
+    assert h.choose(h.modifiers_index().to_i64(), h.key_index().to_i64()) == h
+    assert h.choose(0, 0) == Hotkey { modifiers: MODIFIER_CHOICES[0], key: 'A' }
+    assert h.choose(-1, 3) == h
+    assert h.choose(1, 26) == h
+}

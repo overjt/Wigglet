@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Wigglet is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written entirely in [Blood](https://github.com/anomalyco/blood) 0.0.24, with no C code and no package dependencies.
+Wigglet is a cross-platform system tray application that prevents screen savers and auto-lock by simulating subtle mouse movements. Written entirely in [Blood](https://github.com/anomalyco/blood) 0.0.28, with no C code and no package dependencies.
 
 ## Architecture
 
@@ -19,13 +19,17 @@ src/
 │   ├── updater.blood         # GitHub Releases check: version compare, JSON parse, HttpClient
 │   ├── jitter.blood          # Seeded random ±N px offset generator (xoshiro256++)
 │   ├── app_state.blood       # Thread-safe enabled flag (atomic)
-│   └── jiggler.blood         # Decision logic: tick + toggle with tray sync, live amplitude
+│   ├── jiggler.blood         # Decision logic: tick, live amplitude
+│   ├── menu.blood            # Status, menu rows and tooltip as plain data; UiChange
+│   ├── hotkey.blood          # The global shortcut: choices, labels, settings syntax
+│   └── commands.blood        # Single instance: a second copy's request to the first one
 ├── platform/
-│   ├── services.blood        # MouseMover / TrayController / UpdateDisplay / MainThread services
+│   ├── services.blood        # MouseMover and MainThread services
+│   ├── network.blood         # HTTPS in Blood: pkg/http over pkg/tls
 │   ├── icons.blood           # Generated from the PNGs by tools/embed-icons.sh
-│   ├── macos/                # AppKit tray and settings, Carbon hotkey, CGEvent mouse, NSURLSession
-│   ├── linux/                # X11 mouse and hotkey, AppIndicator tray, GTK3 settings, libcurl
-│   └── windows/              # Win32 tray, hotkey, mouse, settings and registry, WinHTTP
+│   ├── macos/                # AppKit tray and settings, Carbon hotkey, CGEvent mouse
+│   ├── linux/                # X11, GNOME or portals for mouse and hotkey, AppIndicator tray, GTK3 settings, --doctor
+│   └── windows/              # Win32 tray, hotkey, mouse, settings and registry
 ├── bench/main.blood          # `wigglet-bench`: times parts of the real application
 └── tests/                    # Recording layers used by unit tests
 ```
@@ -40,16 +44,24 @@ Icon notes: `src/platform/iconon.png` and `iconoff.png` are the macOS menu bar t
 
 **Jiggler strategy**: anchor + jitter. `MouseMover` exposes `position`/`move_to` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options: persisted `settings.json`, overridable per run via `--interval <ms>`, `--amplitude <px>`; the settings window applies changes live through atomics.
 
-**Update checks**: `core/updater.blood` asks the GitHub "latest release" API through the `HttpClient` service. Each back end implements it with the operating system's HTTPS stack, which verifies certificates; do not switch to Blood's own TLS. The checks run in `App.run_updates` (startup delay, then every `check_interval_hours`; "Check for Updates..." pokes the same loop). A newer tag surfaces as a hidden-by-default tray menu row that opens the releases page; nothing is ever downloaded or installed automatically.
+**Update checks**: `core/updater.blood` asks the GitHub "latest release" API through `http.Client`, which `platform/network.blood` provides with Blood's own `pkg/http` and `pkg/tls` on every system. That TLS is unaudited, by choice of the maintainer: it is fine for a check that only shows a version, and must not carry downloads. Tests answer with `http.Client.Stub`. The checks run in `App.run_updates` (startup delay, then every `check_interval_hours`; "Check for Updates..." pokes the same loop). A newer tag turns the update row of the menu into a link to the releases page; nothing is ever downloaded or installed automatically.
 
 **Platform contract** (each `platform/<os>/ui.blood`):
-- `run(app, seed)` creates the tray, registers the hotkey, provides the service layers and calls `App.run` with the OS event loop, which blocks the main thread until Quit
+- `run(app, seed, socket)` (Windows has no socket) creates the tray, registers the hotkey, provides the service layers and calls `App.run` with the OS event loop, which blocks the main thread until Quit
 - Quit calls `App.quit`, which waits for the ticker, before the loop ends
-- The `MainThread` layer is the only way other threads reach the interface; `PostedUi` builds the tray and update displays on it
+- Other threads reach the interface only by posting a `UiChange` through the `MainThread` layer. The main thread folds it into its `Status` and draws that: `menu_rows` always returns the same rows in the same order, so labels, visibility and check marks are decided in `core/menu.blood` and tested there
+- A shortcut that another program has is a `HotkeyState`, not a startup error; so is a missing permission (`PointerState`, which the ticker polls)
+- One copy runs at a time. `App.run_commands` listens on a Unix socket; Windows finds the tray window and posts a message
 
 **Callbacks**: foreign callbacks are `@c_fn` functions. They find the interface through the id of a `std.hot` box, which the OS hands back to them as their context pointer. Copy what you need out of the box before calling the OS, because such a call can run another callback. Every `@c_fn` and `extern service` needs `@target(os: ...)`, or it is compiled for the other systems too.
 
+**Settings**: controls apply at once through `App.apply_settings`; the ticker writes the file once they have been left alone for half a second.
+
+**Core purity**: `core/purity_tests.blood` fails when a file in `core/` names a foreign function or a back end.
+
 **Foreign functions**: all are declared by hand in `extern service`s, and every symbol, selector and class must be listed in `package.blood`.
+
+**Packages**: `package.lock` pins `http`, `tls` and what they need to the release tag of the compiler; run `blood pkg update` after changing `toolchain`.
 
 ## Build & Test
 
@@ -71,11 +83,16 @@ blood test              # headless unit tests
 ## Platform Notes
 
 - **macOS**: Objective-C messages are typed `@objc` declarations; handler classes are created at run time with `objc_allocateClassPair`. The hotkey uses Carbon `RegisterEventHotKey` (no accessibility permission needed); movement posts CG mouse events, which need the Accessibility grant.
-- **Windows**: a hidden window owns the tray icon (`Shell_NotifyIconW`), menu on click, `RegisterHotKey(Alt+Shift+J)`, `SetCursorPos` moves, GUI subsystem (no console).
-- **Linux**: X11 `XGrabKey` hotkey, watched by the GTK main loop, and `XTestFakeMotionEvent` movement; tray via `libayatana-appindicator3` (icons written to the runtime directory). Wayland is not supported (no global hooks).
+- **Windows**: a hidden window owns the tray icon (`Shell_NotifyIconW`), menu on click, `RegisterHotKey`, `SetCursorPos` moves, GUI subsystem (no console).
+- **Linux, tray**: `libayatana-appindicator3` (icons written to the runtime directory).
+- **Linux, X11**: `xcb_grab_key_checked` on a connection of its own, watched by the GTK main loop, and `XTestFakeMotionEvent` movement. XCB tells the caller that a grab failed; Xlib only tells a process-wide error handler.
+- **Linux, Wayland**: `XGrabKey` and XTest succeed there without any effect, so `session_is_wayland` picks other ways, all over D-Bus.
+  - GNOME: `mutter.blood` moves the pointer through `org.gnome.Mutter.RemoteDesktop`, which asks nothing, and `gnome_shortcut.blood` keeps a custom shortcut that runs `wigglet --toggle` in GNOME's settings while the program runs. GNOME ends the pointer session when the screen locks; it is opened again after unlocking.
+  - Others: `portal.blood` uses the `RemoteDesktop` portal, with a single-use restore token in `pointer-token` so that it asks once, and `GlobalShortcuts`, which needs the application id that `Registry.Register` sets if `wigglet.desktop` is installed. The desktop may choose other keys, or none (Hyprland).
+  - Nothing there tells the pointer's position, so user activity is detected through Mutter's idle monitor.
 
 ## Gotchas
 
 - **No GUI tests in CI**: platform glue is verified by compilation per target plus manual smoke testing.
-- **macOS signing**: unsigned builds may trigger Gatekeeper warnings.
-- **Global keyboard hooks**: may require elevated permissions on some systems (X11 compositors vary).
+- **macOS signing**: ad hoc unless `WIGGLET_SIGN_P12` is set (see the README); either way Gatekeeper warns.
+- **Test Linux in a real Wayland session**: everything may look fine under Xvfb and do nothing on a default Ubuntu.

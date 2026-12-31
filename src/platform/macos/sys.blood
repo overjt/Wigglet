@@ -99,13 +99,7 @@ fn ns(text: str) -> Obj needs { Foundation } {
 shareable extern service Dispatch {
     @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<u8>
     fn async_f(queue: std.ffi.Ptr<u8>, ctx: u64, work: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
-    fn semaphore(value: i64) -> Obj = "dispatch_semaphore_create"
-    fn signal(semaphore: Obj) -> i64 = "dispatch_semaphore_signal"
-    fn wait(semaphore: Obj, timeout: u64) -> i64 = "dispatch_semaphore_wait"
-    fn release(object: Obj) = "dispatch_release"
 }
-
-const DISPATCH_TIME_FOREVER: u64 = std.u64.MAX
 
 /// The one instance variable of our handler classes: the `std.hot` box their methods work on.
 const CONTEXT_IVAR: std.ffi.CStr = c"context"

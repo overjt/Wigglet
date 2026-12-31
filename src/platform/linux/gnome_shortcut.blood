@@ -1,0 +1,80 @@
+/// The shortcut on GNOME under Wayland: a custom shortcut in the desktop's own settings that runs
+/// `wigglet --toggle`. Like a grabbed key it is there while the program runs: [[run]] adds it at the
+/// start and removes it at the end.
+namespace wigglet.linux
+
+const MEDIA_KEYS: str = "org.gnome.settings-daemon.plugins.media-keys"
+const SHORTCUT_PATH: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/wigglet/"
+
+fn is_gnome() -> bool needs { std.sys.Env } {
+    // Ubuntu says "ubuntu:GNOME".
+    (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").contains("GNOME")
+}
+
+/// What `gsettings` prints for the given arguments; `.None` when it fails or does not exist.
+fn gsettings(arguments: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command("gsettings")
+    for a in arguments { command.args.push(a.clone()) }
+    command.stderr = .Null
+    let ran = try std.sys.Process.run_status(command)
+    let .Ok(output) = ran else { return .None }
+    if output.status == .Code(0) { .Some(output.stdout.trim().clone()) } else { .None }
+}
+
+fn shortcut_schema() -> str { "$MEDIA_KEYS.custom-keybinding:$SHORTCUT_PATH" }
+
+fn shortcut_list() -> Option<str> needs { std.sys.Process } {
+    gsettings(["get", MEDIA_KEYS.clone(), "custom-keybindings"])
+}
+
+/// Adds the shortcut, or updates it; false when GNOME's settings cannot be changed.
+fn add_gnome_shortcut(h: wigglet.Hotkey) -> bool needs { std.sys.Env, std.sys.Process } {
+    let located = try std.sys.Process.self_path()
+    let .Ok(program) = located else { return false }
+    let .Some(list) = shortcut_list() else { return false }
+    let schema = shortcut_schema()
+    for (key, value) in [("name", "Wigglet"), ("command", toggle_command(installed_path(program))), ("binding", gnome_binding(h))] {
+        if gsettings(["set", schema.clone(), key.clone(), gvariant_string(value)]) is .None { return false }
+    }
+    let wanted = with_shortcut(list)
+    wanted == list || gsettings(["set", MEDIA_KEYS.clone(), "custom-keybindings", wanted]) is .Some(_)
+}
+
+fn remove_gnome_shortcut() needs { std.sys.Process } {
+    let .Some(list) = shortcut_list() else { return }
+    let rest = without_shortcut(list)
+    if rest == list { return }
+    let _ = gsettings(["set", MEDIA_KEYS.clone(), "custom-keybindings", rest])
+    let _ = gsettings(["reset-recursively", shortcut_schema()])
+}
+
+/// GNOME's list of custom shortcuts, as `gsettings` prints it, with ours in it.
+fn with_shortcut(list: str) -> str {
+    let ours = "'$SHORTCUT_PATH'"
+    if list.contains(ours) { return list.clone() }
+    let .Ok(end) = try list.rfind("]") else { return "[$ours]" }
+    let before = list[0..end]
+    // An empty list is printed with its type: `@as []`.
+    if before.ends_with("[") { "[$ours]" } else { "$before, $ours]" }
+}
+
+fn without_shortcut(list: str) -> str {
+    let ours = "'$SHORTCUT_PATH'"
+    let rest = list.replace(", $ours", "").replace("$ours, ", "").replace(ours, "")
+    if rest == "[]" { "@as []" } else { rest }
+}
+
+/// `<Alt><Shift>j`, as GTK writes accelerators.
+fn gnome_binding(h: wigglet.Hotkey) -> str {
+    let text = ""
+    if h.has(wigglet.MOD_CTRL) { text.push("<Control>") }
+    if h.has(wigglet.MOD_ALT) { text.push("<Alt>") }
+    if h.has(wigglet.MOD_SHIFT) { text.push("<Shift>") }
+    if h.has(wigglet.MOD_SUPER) { text.push("<Super>") }
+    "$text${wigglet.key_name(h.key_index()).lower()}"
+}
+
+/// The command line, which GNOME splits like a shell.
+fn toggle_command(program: str) -> str { "'${program.replace("'", "'\\''")}' --toggle" }
+
+fn gvariant_string(text: str) -> str { "'${text.replace("\\", "\\\\").replace("'", "\\'")}'" }

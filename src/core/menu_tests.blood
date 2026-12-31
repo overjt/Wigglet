@@ -1,0 +1,84 @@
+namespace wigglet
+
+fn status() -> Status { Status { hotkey: Hotkey { modifiers: MOD_CTRL | MOD_ALT, key: 'W' } } }
+
+/// The row for `action`, or a separator if there is none.
+fn row(s: Status, action: MenuAction) -> MenuRow {
+    for r in menu_rows(s) {
+        if r.action == .Some(action) { return r.clone() }
+    }
+    separator(false)
+}
+
+test "a healthy menu shows no problems and starts with the toggle" {
+    let visible: Vec<str> = []
+    for r in menu_rows(status()) {
+        if r.visible { visible.push(r.label.clone()) }
+    }
+    assert visible == ["Keep Awake", "", "Check for Updates...", "Settings...", "", "Quit"]
+}
+
+test "the menu always has the same rows" {
+    let want = menu_rows(status())
+    let troubled = Status { enabled: true, pointer: .Unsupported, hotkey_state: .Taken, update: .Failed, ..status() }
+    let got = menu_rows(troubled)
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        // The update row is the only one whose action follows the status.
+        assert got[i].action == want[i].action
+    }
+}
+
+test "the toggle row carries the check mark and the shortcut" {
+    let off = row(status(), .Toggle)
+    assert off.checked == .Some(false)
+    assert off.shortcut == .Some(status().hotkey)
+    assert row(Status { enabled: true, ..status() }, .Toggle).checked == .Some(true)
+    // A shortcut that does not work is not advertised.
+    assert row(Status { hotkey_state: .Taken, ..status() }, .Toggle).shortcut == .None
+}
+
+test "the status follows every change and reports what is new" {
+    let s = status()
+    assert s.apply(.Enabled(true)) && s.enabled
+    assert !s.apply(.Enabled(true))
+    assert s.apply(.Pointer(.NeedsPermission)) && s.pointer == .NeedsPermission
+    assert s.apply(.Update(.Available("v2.0.0"))) && s.update == .Available("v2.0.0")
+    assert !s.apply(.Run(.Toggle))
+}
+
+test "a missing permission can be fixed from the menu and a missing feature cannot" {
+    assert !row(status(), .FixPointer).visible
+    let missing = row(Status { pointer: .NeedsPermission, ..status() }, .FixPointer)
+    assert missing.visible && missing.enabled
+    let unsupported = row(Status { pointer: .Unsupported, ..status() }, .FixPointer)
+    assert unsupported.visible && !unsupported.enabled
+}
+
+test "a shortcut that does not work says why" {
+    let label = status().hotkey.label()
+    assert !row(status(), .FixHotkey).visible
+    assert row(Status { hotkey_state: .Taken, ..status() }, .FixHotkey).label == "$label is used by another app..."
+    assert row(Status { hotkey_state: .NeedsSetup, ..status() }, .FixHotkey).label == "Add the $label shortcut to this desktop..."
+    assert !row(Status { hotkey_state: .Manual, ..status() }, .FixHotkey).enabled
+}
+
+test "one row follows the update check" {
+    assert row(Status { update: .Checking, ..status() }, .CheckForUpdates).enabled == false
+    assert row(Status { update: .UpToDate, ..status() }, .CheckForUpdates).label == "You're up to date"
+    assert row(Status { update: .Failed, ..status() }, .CheckForUpdates).label == "Update check failed"
+    assert row(Status { update: .Available("v1.2.0"), ..status() }, .OpenRelease).label == "Download v1.2.0..."
+}
+
+test "the tooltip tells on, off and on without effect apart" {
+    assert tooltip(status()) == "Wigglet: off"
+    assert tooltip(Status { enabled: true, ..status() }) == "Wigglet: on"
+    assert tooltip(Status { enabled: true, pointer: .NeedsPermission, ..status() }) == "Wigglet: on, but it needs permission to move the pointer"
+    assert tooltip(Status { pointer: .NeedsPermission, ..status() }) == "Wigglet: off"
+}
+
+test "tooltips fit the 127 characters Windows shows" {
+    for pointer in [PointerState.Ready, PointerState.NeedsPermission, PointerState.Unsupported] {
+        assert tooltip(Status { enabled: true, pointer, ..status() }).len() < 128
+    }
+}

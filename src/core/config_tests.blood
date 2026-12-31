@@ -42,9 +42,22 @@ test "usage text ends with one newline" {
     assert USAGE.ends_with("  -h, --help        Show this help\n")
 }
 
-test "notices that would not fit do not name the release" {
-    assert new_version_notice("v1.2.3") == "New version v1.2.3"
-    assert new_version_notice("v1.2.3-a-tag-that-is-much-too-long-for-a-row-in-the-tray-menu") == "New version available"
+test "labels that would not fit do not name the release" {
+    let long = "v1.2.3-a-tag-that-is-much-too-long-for-a-row-in-the-tray-menu"
+    assert download_label("v1.2.3") == "Download v1.2.3..."
+    assert download_label(long) == "Download the new version..."
+    assert new_version_status("v1.2.3") == "New version v1.2.3 available"
+    assert new_version_status(long) == "New version available"
+}
+
+test "parse_args reads --doctor" {
+    assert parse_args(["--doctor"])?.doctor
+    assert !parse_args([])?.doctor
+}
+
+test "parse_args reads --toggle" {
+    assert parse_args(["--toggle"])?.toggle
+    assert !parse_args([])?.toggle
 }
 
 test "integers accept what the original accepted" {

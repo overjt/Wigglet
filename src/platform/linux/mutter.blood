@@ -1,0 +1,63 @@
+/// The pointer on GNOME: Mutter, its compositor, moves it for any program of the session and asks
+/// nothing, unlike the portal of [[portal]]. GNOME ends such a session when the user stops sharing
+/// from its indicator and when the screen locks.
+namespace wigglet.linux
+
+const MUTTER: Endpoint = Endpoint { name: "org.gnome.Mutter.RemoteDesktop", path: "/org/gnome/Mutter/RemoteDesktop", interface: "org.gnome.Mutter.RemoteDesktop" }
+const MUTTER_SESSION_PREFIX: str = "/org/gnome/Mutter/RemoteDesktop/Session/u"
+const MUTTER_SESSION_INTERFACE: str = "org.gnome.Mutter.RemoteDesktop.Session"
+const SCREEN_SAVER: Endpoint = Endpoint { name: "org.gnome.ScreenSaver", path: "/org/gnome/ScreenSaver", interface: "org.gnome.ScreenSaver" }
+/// The shell answers these at once, or is not there.
+const SHELL_TIMEOUT_MS: i32 = 1_000
+
+fn mutter_session(number: u64) -> Endpoint {
+    Endpoint { name: MUTTER.name.clone(), path: "$MUTTER_SESSION_PREFIX$number", interface: MUTTER_SESSION_INTERFACE.clone() }
+}
+
+fn mutter_session_number(path: str) -> Option<u64> {
+    let stripped = try path.strip_prefix(MUTTER_SESSION_PREFIX)
+    let .Ok(digits) = stripped else { return .None }
+    wigglet.integers.parse_u64(digits)
+}
+
+/// Starts a session that may move the pointer; `.None` without Mutter and while the screen is locked.
+fn open_mutter_session(bus: Bus) -> Option<u64> needs { GDBus } {
+    let .Some(answer) = bus.ask(MUTTER, "CreateSession", "()", SHELL_TIMEOUT_MS) else { return .None }
+    let path = GDBus.child(answer, 0)
+    let number = mutter_session_number(GDBus.string(path, 0).to_str() ?? "")
+    GDBus.unref(path)
+    GDBus.unref(answer)
+    let .Some(n) = number else { return .None }
+    let .Some(started) = bus.ask(mutter_session(n), "Start", "()", SHELL_TIMEOUT_MS) else { return .None }
+    GDBus.unref(started)
+    .Some(n)
+}
+
+fn screen_is_locked(bus: Bus) -> bool needs { GDBus } {
+    let .Some(answer) = bus.ask(SCREEN_SAVER, "GetActive", "()", SHELL_TIMEOUT_MS) else { return false }
+    let active = answer.first_flag()
+    GDBus.unref(answer)
+    active
+}
+
+/// GNOME ended a session. After a lock the jiggler goes on once the screen is unlocked; otherwise
+/// the user stopped it, which is as good as turning it off.
+@target(os: "linux")
+@c_fn("wigglet_mutter_closed")
+fn mutter_closed(bus: u64, _sender: u64, path: std.ffi.CStr, _interface: u64, _signal: u64, _values: Variant, ui: u64) {
+    let .Some(session) = mutter_session_number(path.to_str() ?? "") else { return }
+    let ours = with_pointer<bool>(ui) { p => p.is_open_mutter_session(session) }
+    if !ours { return }
+    with_pointer<()>(ui) { p => p.phase.store(PHASE_CLOSED, .SeqCst) }
+    provide { GDBus, Gtk, MenuCallbacks } {
+        if !screen_is_locked(Bus { raw: bus }) && current_status(ui).enabled { toggle(ui) }
+    }
+}
+
+@target(os: "linux")
+@c_fn("wigglet_screen_locked")
+fn screen_locked(_bus: u64, _sender: u64, _path: std.ffi.CStr, _interface: u64, _signal: u64, values: Variant, ui: u64) {
+    provide { std.sys.Host, PortalWork } {
+        if !values.first_flag() { sync_pointer(ui, current_status(ui).enabled) }
+    }
+}

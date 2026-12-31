@@ -1,24 +1,11 @@
-/// The GTK 3 settings window, dark through a style sheet. Every control applies and saves the
-/// settings at once. Everything here runs on the main thread.
+/// The GTK 3 settings window, in the theme of the desktop. Every control applies the settings at
+/// once. Everything here runs on the main thread.
 namespace wigglet.linux
 
 const HORIZONTAL: i32 = 0
 const VERTICAL: i32 = 1
 const POSITION_RIGHT: i32 = 1
 const WINDOW_TOPLEVEL: i32 = 0
-const STYLE_PRIORITY_APPLICATION: u32 = 600
-
-const DARK_CSS: str = """
-    window { background-color: #1E1E1E; }
-    label { color: #E6E6E6; }
-    checkbutton { color: #E6E6E6; }
-    combobox { color: #E6E6E6; }
-    button { color: #E6E6E6; background-image: none; background-color: #333333; border-color: #4A4A4A; text-shadow: none; box-shadow: none; }
-    button:hover { background-color: #404040; }
-    button:active { background-color: #262626; }
-    scale { color: #E6E6E6; }
-    separator { color: #3C3C3C; }
-    """
 
 /// The window and the controls that are read or updated after it is built.
 @derive(Copy)
@@ -33,10 +20,14 @@ struct SettingsWindow {
     status: Widget
     autostart: Widget
     start_enabled: Widget
+    hotkey_modifiers: Widget
+    hotkey_key: Widget
 }
 
 @target(os: "linux")
 pub shareable extern service SettingsCallbacks {
+    @c_symbol("wigglet_gtk_slider_moved") priv fn slider_moved() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("wigglet_gtk_hotkey_changed") priv fn hotkey_changed() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("wigglet_gtk_control_changed") priv fn control_changed() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("wigglet_gtk_check_now") priv fn check_now() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("wigglet_gtk_settings_closed") priv fn closed() -> std.ffi.CFn<fn(u64, u64) -> ()>
@@ -44,7 +35,6 @@ pub shareable extern service SettingsCallbacks {
 
 /// Builds the window; `ui` is the [[Ui]] box its callbacks work on.
 fn SettingsWindow.build(ui: u64) -> SettingsWindow needs { Gtk, SettingsCallbacks } {
-    apply_dark_style()
     let window = Gtk.window(WINDOW_TOPLEVEL)
     Gtk.set_title(window, c_text(wigglet.config.SETTINGS_TITLE))
     Gtk.set_default_size(window, 440, 470)
@@ -81,17 +71,21 @@ fn SettingsWindow.build(ui: u64) -> SettingsWindow needs { Gtk, SettingsCallback
     add_section(root, wigglet.config.SETTINGS_GROUP_GENERAL)
     let autostart = add_checkbox(root, ui, wigglet.config.SETTINGS_AUTOSTART)
     let start_enabled = add_checkbox(root, ui, wigglet.config.SETTINGS_START_ENABLED)
+    let hotkey_modifiers = Gtk.combo()
+    for m in wigglet.MODIFIER_CHOICES { Gtk.add_choice(hotkey_modifiers, c_text(wigglet.modifiers_label(m))) }
+    let hotkey_key = Gtk.combo()
+    for i in 0..wigglet.KEY_CHOICES { Gtk.add_choice(hotkey_key, c_text(wigglet.key_name(i))) }
+    let hotkey_row = Gtk.row(HORIZONTAL, 8)
+    Gtk.add(hotkey_row, Gtk.label(c_text(wigglet.config.SETTINGS_HOTKEY)))
+    for list in [hotkey_modifiers, hotkey_key] {
+        Gtk.add(hotkey_row, list)
+        let _ = Gtk.connect(list, c"changed", SettingsCallbacks.hotkey_changed(), ui, 0, 0)
+    }
+    Gtk.add(root, hotkey_row)
     SettingsWindow {
         window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, status
-        autostart, start_enabled
+        autostart, start_enabled, hotkey_modifiers, hotkey_key
     }
-}
-
-fn apply_dark_style() needs { Gtk } {
-    let .Some(screen) = Gtk.default_screen() else { return }
-    let provider = Gtk.css_provider()
-    let _ = Gtk.load_css(provider, DARK_CSS, 0)
-    Gtk.add_provider(screen, provider, STYLE_PRIORITY_APPLICATION)
 }
 
 fn add_section(root: Widget, title: str) needs { Gtk } {
@@ -113,7 +107,7 @@ fn add_labelled(root: Widget, text: str, control: Widget) -> Widget needs { Gtk 
 fn add_scale(root: Widget, ui: u64, min: f64, max: f64, step: f64) -> Widget needs { Gtk, SettingsCallbacks } {
     let scale = Gtk.scale(HORIZONTAL, min, max, step)
     Gtk.set_value_position(scale, POSITION_RIGHT)
-    let _ = Gtk.connect(scale, c"value-changed", SettingsCallbacks.control_changed(), ui, 0, 0)
+    let _ = Gtk.connect(scale, c"value-changed", SettingsCallbacks.slider_moved(), ui, 0, 0)
     Gtk.add(root, scale)
     scale
 }
@@ -133,6 +127,8 @@ fn SettingsWindow.show(w: SettingsWindow, s: wigglet.Settings) needs { Gtk, std.
     Gtk.set_choice(w.check_hours, wigglet.check_hours_index(s.check_interval_hours).to_i32())
     set_checked(w.autostart, autostart_enabled())
     set_checked(w.start_enabled, s.start_enabled)
+    Gtk.set_choice(w.hotkey_modifiers, s.hotkey.modifiers_index().to_i32())
+    Gtk.set_choice(w.hotkey_key, s.hotkey.key_index().to_i32())
     w.show_values()
     Gtk.show_all(w.window)
     Gtk.present(w.window)
@@ -147,8 +143,8 @@ fn SettingsWindow.interval_ms(w: SettingsWindow) -> u64 needs { Gtk } { Gtk.valu
 
 fn SettingsWindow.amplitude_px(w: SettingsWindow) -> i32 needs { Gtk } { Gtk.value(w.amplitude).round().to_i32() }
 
-/// The settings the controls show, after bringing the autostart entry in line with its checkbox.
-fn SettingsWindow.read(w: SettingsWindow) -> wigglet.Settings needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// `s` with what the controls show, after bringing the autostart entry in line with its checkbox.
+fn SettingsWindow.read(w: SettingsWindow, s: wigglet.Settings) -> wigglet.Settings needs { Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let autostart = is_checked(w.autostart)
     if autostart != autostart_enabled() && !set_autostart(autostart) {
         // The entry could not be changed; keep the checkbox honest.
@@ -162,6 +158,7 @@ fn SettingsWindow.read(w: SettingsWindow) -> wigglet.Settings needs { Gtk, std.s
         check_interval_hours: wigglet.check_hours_at(Gtk.choice(w.check_hours).to_i64())
         autostart
         start_enabled: is_checked(w.start_enabled)
+        hotkey: s.hotkey.choose(Gtk.choice(w.hotkey_modifiers).to_i64(), Gtk.choice(w.hotkey_key).to_i64())
     }
 }
 
@@ -169,38 +166,45 @@ fn is_checked(box: Widget) -> bool needs { Gtk } { Gtk.is_active(box) != 0 }
 
 fn set_checked(box: Widget, on: bool) needs { Gtk } { Gtk.set_active(box, if on { 1 } else { 0 }) }
 
-/// Runs `act` while the control signals it causes are ignored: GTK also reports changes made by
-/// the program, and applying a half-filled window would overwrite settings.
-fn without_signals(ui: u64, act: () -> ()) {
-    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.syncing = true }
-    act()
-    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.syncing = false }
-}
-
-@target(os: "linux")
-@c_fn("wigglet_gtk_control_changed")
-fn control_changed(_widget: u64, ui: u64) {
-    let syncing = std.hot.with_box<Ui, bool>(ui) { u => u.syncing }
-    if syncing { return }
+/// Applies what the controls show, unless the program itself is changing them. Sliders report every
+/// step of a drag, so those leave the autostart entry alone.
+fn apply_controls(ui: u64, only_sliders: bool) needs { Gtk, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if (std.hot.with_box<Ui, bool>(ui) { u => u.syncing }) { return }
     let .Some(w) = settings_window(ui) else { return }
-    provide { std.sys.Host, Gtk } {
-        without_signals(ui) {
-            w.show_values()
-            let s = w.read()
-            with_app(ui) { app =>
-                let _ = app.apply_settings(s)
-            }
+    without_signals(ui) {
+        w.show_values()
+        with_app<()>(ui) { app =>
+            let s = app.settings()
+            app.apply_settings(if only_sliders {
+                wigglet.Settings { interval_ms: w.interval_ms(), amplitude_px: w.amplitude_px(), ..s }
+            } else {
+                w.read(s)
+            })
         }
     }
 }
 
 @target(os: "linux")
-@c_fn("wigglet_gtk_check_now")
-fn check_now(_widget: u64, ui: u64) {
-    let .Some(w) = settings_window(ui) else { return }
-    provide { Gtk } { Gtk.set_text(w.status, c_text(wigglet.config.STATUS_CHECKING)) }
-    with_app(ui) { app => app.request_update_check() }
+@c_fn("wigglet_gtk_slider_moved")
+fn slider_moved(_widget: u64, ui: u64) { provide { std.sys.Host, Gtk } { apply_controls(ui, true) } }
+
+@target(os: "linux")
+@c_fn("wigglet_gtk_control_changed")
+fn control_changed(_widget: u64, ui: u64) { provide { std.sys.Host, Gtk } { apply_controls(ui, false) } }
+
+@target(os: "linux")
+@c_fn("wigglet_gtk_hotkey_changed")
+fn hotkey_changed(_widget: u64, ui: u64) {
+    provide { std.sys.Host, X11, XcbKeys, PortalWork } {
+        apply_controls(ui, false)
+        let chosen = with_app<wigglet.Hotkey>(ui) { app => app.settings().hotkey }
+        if chosen != current_hotkey(ui) { bind_hotkey(ui) }
+    }
 }
+
+@target(os: "linux")
+@c_fn("wigglet_gtk_check_now")
+fn check_now(_widget: u64, ui: u64) { with_app<()>(ui) { app => app.request_update_check() } }
 
 @target(os: "linux")
 @c_fn("wigglet_gtk_settings_closed")

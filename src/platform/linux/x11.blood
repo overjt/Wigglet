@@ -1,30 +1,9 @@
-/// The pointer and the global hotkey through X11. Xlib connections are not shared between threads:
+/// The pointer and the global hotkey of an X11 session. Connections are not shared between threads:
 /// the ticker has one for the pointer, the main thread another for the hotkey.
 namespace wigglet.linux
 
 @repr(transparent) @derive(Copy)
 pub struct Display { priv raw: u64 }
-
-/// `XKeyEvent`, padded to more than the 192 bytes of the `XEvent` union.
-@repr(C) @derive(Copy)
-struct XEvent {
-    kind: i32 = 0
-    serial: u64 = 0
-    send_event: i32 = 0
-    display: u64 = 0
-    window: u64 = 0
-    root: u64 = 0
-    subwindow: u64 = 0
-    time: u64 = 0
-    x: i32 = 0
-    y: i32 = 0
-    x_root: i32 = 0
-    y_root: i32 = 0
-    state: u32 = 0
-    keycode: u32 = 0
-    same_screen: i32 = 0
-    rest: [u64; 16] = [0; 16]
-}
 
 @target(os: "linux")
 pub shareable extern service X11 {
@@ -36,11 +15,29 @@ pub shareable extern service X11 {
     priv fn query_pointer(display: Display, window: u64, mut root: u64, mut child: u64, mut root_x: i32, mut root_y: i32, mut x: i32, mut y: i32, mut mask: u32) -> i32 = "XQueryPointer"
     priv fn fake_motion(display: Display, screen: i32, x: i32, y: i32, delay: u64) -> i32 = "XTestFakeMotionEvent"
     priv fn keycode(display: Display, keysym: u64) -> u8 = "XKeysymToKeycode"
-    priv fn grab_key(display: Display, keycode: i32, modifiers: u32, window: u64, owner_events: i32, pointer_mode: i32, keyboard_mode: i32) -> i32 = "XGrabKey"
-    priv fn select_input(display: Display, window: u64, mask: i64) -> i32 = "XSelectInput"
-    priv fn pending(display: Display) -> i32 = "XPending"
-    priv fn next_event(display: Display, mut event: XEvent) -> i32 = "XNextEvent"
-    priv fn connection(display: Display) -> i32 = "XConnectionNumber"
+}
+
+/// A connection of the XCB library, which Xlib itself is built on.
+@repr(transparent) @derive(Copy)
+struct Xcb { priv raw: u64 }
+
+/// XCB reports the outcome of one request to whoever made it. Xlib reports errors to a handler of
+/// the whole process, which belongs to GTK here.
+@target(os: "linux")
+pub shareable extern service XcbKeys {
+    priv fn connect(name: u64, screen: u64) -> Xcb = "xcb_connect"
+    priv fn error(connection: Xcb) -> i32 = "xcb_connection_has_error"
+    priv fn disconnect(connection: Xcb) = "xcb_disconnect"
+    priv fn descriptor(connection: Xcb) -> i32 = "xcb_get_file_descriptor"
+    priv fn flush(connection: Xcb) -> i32 = "xcb_flush"
+    /// Answers the request's number; C wraps it in a one-field struct, which is passed the same.
+    priv fn grab_key(connection: Xcb, owner_events: u8, window: u32, modifiers: u16, key: u8, pointer_mode: u8, keyboard_mode: u8) -> u32 = "xcb_grab_key_checked"
+    priv fn ungrab_key(connection: Xcb, key: u8, window: u32, modifiers: u16) -> u32 = "xcb_ungrab_key"
+    /// The error the request ended with, if any.
+    priv fn check(connection: Xcb, request: u32) -> Option<std.ffi.Ptr<u8>> = "xcb_request_check"
+    priv fn poll_event(connection: Xcb) -> Option<std.ffi.Ptr<u8>> = "xcb_poll_for_event"
+    priv fn copy(@ptr mut to: [u8], from: std.ffi.Ptr<u8>, len: u64) -> u64 = "memcpy"
+    priv fn free(memory: std.ffi.Ptr<u8>) = "free"
 }
 
 const CURRENT_SCREEN: i32 = -1
@@ -62,46 +59,83 @@ pub layer Mouse(display: Display): wigglet.MouseMover needs { X11 } {
         let _ = X11.fake_motion(display, CURRENT_SCREEN, target.x, target.y, 0)
         let _ = X11.flush(display)
     }
+    fn state() -> wigglet.PointerState { .Ready }
 }
 
-const KEY_PRESS: i32 = 2
-const KEY_PRESS_MASK: i64 = 1
-const SHIFT_MASK: u32 = 1
-const LOCK_MASK: u32 = 2
+const EVENT_KEY_PRESS: u8 = 2
+/// The first byte of an event is its kind, with this bit set when a program made it up.
+const EVENT_KIND_MASK: u8 = 0x7F
+const EVENT_SIZE: u64 = 32
+const SHIFT_MASK: u16 = 1
+const LOCK_MASK: u16 = 2
+const CONTROL_MASK: u16 = 4
 /// Alt
-const MOD1_MASK: u32 = 8
+const MOD1_MASK: u16 = 8
 /// Num Lock
-const MOD2_MASK: u32 = 16
-const GRAB_MODE_ASYNC: i32 = 1
-/// `XK_j`
-const KEYSYM_J: u64 = 0x6A
+const MOD2_MASK: u16 = 16
+/// Super
+const MOD4_MASK: u16 = 64
+const GRAB_MODE_ASYNC: u8 = 1
 
-/// Alt+Shift+J, grabbed on the root window of its own connection.
+/// The keyboard of an X11 session: a connection of its own for grabs, and the root window.
 @derive(Copy)
-struct Hotkey { display: Display, keycode: u8 }
+struct Keyboard { connection: Xcb, root: u32 }
 
-/// Grabs the hotkey whatever the state of Caps Lock and Num Lock, which X11 counts as modifiers.
-/// `.None` when the keyboard has no J.
-fn Hotkey.grab(display: Display) -> Option<Hotkey> needs { X11 } {
-    let keycode = X11.keycode(display, KEYSYM_J)
-    if keycode == 0 { return .None }
-    let root = X11.root_window(display)
-    let _ = X11.select_input(display, root, KEY_PRESS_MASK)
-    for locks in [0u32, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
-        let modifiers = SHIFT_MASK | MOD1_MASK | locks
-        let _ = X11.grab_key(display, keycode.to_i32(), modifiers, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC)
+/// A shortcut grabbed on a [[Keyboard]].
+@derive(Copy)
+struct Grab { keycode: u8, modifiers: u16 }
+
+fn Keyboard.open(display: Display) -> Option<Keyboard> needs { X11, XcbKeys } {
+    let connection = XcbKeys.connect(0, 0)
+    if XcbKeys.error(connection) != 0 {
+        XcbKeys.disconnect(connection)
+        return .None
     }
-    let _ = X11.flush(display)
-    .Some(Hotkey { display, keycode })
+    .Some(Keyboard { connection, root: X11.root_window(display).to_u32() })
 }
 
-/// Reads every event that has arrived and returns how often the hotkey was pressed.
-fn Hotkey.presses(h: Hotkey) -> u64 needs { X11 } {
-    let count: u64 = 0
-    while X11.pending(h.display) > 0 {
-        let event = XEvent {}
-        let _ = X11.next_event(h.display, mut event)
-        if event.kind == KEY_PRESS && event.keycode == h.keycode.to_u32() { count += 1 }
+fn modifier_mask(h: wigglet.Hotkey) -> u16 {
+    let mask: u16 = 0
+    if h.has(wigglet.MOD_CTRL) { mask |= CONTROL_MASK }
+    if h.has(wigglet.MOD_ALT) { mask |= MOD1_MASK }
+    if h.has(wigglet.MOD_SHIFT) { mask |= SHIFT_MASK }
+    if h.has(wigglet.MOD_SUPER) { mask |= MOD4_MASK }
+    mask
+}
+
+/// X11 counts Caps Lock and Num Lock as modifiers, so a shortcut is grabbed with each combination.
+const LOCKS: [u16; 4] = [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK]
+
+/// Grabs `hotkey`; `.None` when another program has it or the keyboard lacks the letter.
+fn Keyboard.grab(k: Keyboard, display: Display, hotkey: wigglet.Hotkey) -> Option<Grab> needs { X11, XcbKeys } {
+    // The keysyms of the letters are their lower-case ASCII codes.
+    let keycode = X11.keycode(display, (hotkey.key - 'A' + 'a').to_u64())
+    if keycode == 0 { return .None }
+    let grab = Grab { keycode, modifiers: modifier_mask(hotkey) }
+    for locks in LOCKS {
+        let request = XcbKeys.grab_key(k.connection, 0, k.root, grab.modifiers | locks, keycode, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC)
+        if XcbKeys.check(k.connection, request) is .Some(problem) {
+            XcbKeys.free(problem)
+            k.release(grab)
+            return .None
+        }
     }
-    count
+    .Some(grab)
+}
+
+fn Keyboard.release(k: Keyboard, grab: Grab) needs { XcbKeys } {
+    for locks in LOCKS { let _ = XcbKeys.ungrab_key(k.connection, grab.keycode, k.root, grab.modifiers | locks) }
+    let _ = XcbKeys.flush(k.connection)
+}
+
+/// Reads every event that has arrived and returns how often the shortcut was pressed.
+fn Keyboard.presses(k: Keyboard) -> u64 needs { XcbKeys } {
+    let count: u64 = 0
+    loop {
+        let .Some(event) = XcbKeys.poll_event(k.connection) else { return count }
+        let bytes: [u8; 32] = [0; 32]
+        let _ = XcbKeys.copy(mut bytes, event, EVENT_SIZE)
+        XcbKeys.free(event)
+        if bytes[0] & EVENT_KIND_MASK == EVENT_KEY_PRESS { count += 1 }
+    }
 }

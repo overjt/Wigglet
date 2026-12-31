@@ -1,0 +1,155 @@
+/// What the application shows, as plain data: its status, and the tray menu and tooltip that
+/// follow from it. Back ends only draw this, so every label and rule here runs in tests.
+namespace wigglet
+
+/// Whether this program may move the pointer.
+@derive(Copy, Eq, Show)
+pub enum PointerState {
+    Ready
+    /// The user has to allow it first.
+    NeedsPermission
+    /// The desktop has no way to do it.
+    Unsupported
+}
+
+/// Whether the global shortcut works.
+@derive(Copy, Eq, Show)
+pub enum HotkeyState {
+    Ready
+    /// Another program has the same shortcut.
+    Taken
+    /// The desktop only runs shortcuts of its own; ours can be added to them.
+    NeedsSetup
+    /// Like `NeedsSetup`, but the user has to do it by hand.
+    Manual
+}
+
+@derive(Eq, Show)
+pub enum UpdateState { Idle, Checking, UpToDate, Failed, Available { tag: str } }
+
+/// Everything the tray and the settings window show besides the settings themselves.
+@derive(Eq, Show)
+pub struct Status {
+    pub enabled: bool = false
+    pub pointer: PointerState = .Ready
+    pub hotkey: Hotkey
+    pub hotkey_state: HotkeyState = .Ready
+    pub update: UpdateState = .Idle
+}
+
+/// What other threads tell the thread that owns the interface, and with it the [[Status]].
+@derive(Eq, Show)
+pub enum UiChange {
+    Enabled { on: bool }
+    Pointer { state: PointerState }
+    Update { state: UpdateState }
+    /// Another copy asks for this.
+    Run { command: Command }
+}
+
+/// Folds `change` into the status; false when it shows nothing new.
+pub fn Status.apply(mut s: Status, change: UiChange) -> bool {
+    let before = s.clone()
+    match change {
+        .Enabled(on) => { s.enabled = on }
+        .Pointer(state) => { s.pointer = state }
+        .Update(state) => { s.update = state.clone() }
+        .Run(_) => {}
+    }
+    s != before
+}
+
+/// What picking a menu row does.
+@derive(Copy, Eq, Show)
+pub enum MenuAction { FixPointer, FixHotkey, Toggle, CheckForUpdates, OpenRelease, OpenSettings, Quit }
+
+@derive(Eq, Show)
+pub struct MenuRow {
+    pub label: str
+    /// `.None` for a separator.
+    pub action: Option<MenuAction>
+    pub visible: bool = true
+    /// False for a row that only informs.
+    pub enabled: bool = true
+    /// `.Some` for a row with a check mark.
+    pub checked: Option<bool> = .None
+    /// The shortcut to show beside the label.
+    pub shortcut: Option<Hotkey> = .None
+}
+
+fn separator(visible: bool) -> MenuRow { MenuRow { label: "", action: .None, visible } }
+
+/// The rows of the tray menu, from top to bottom. There are always the same ones in the same order,
+/// so a back end can create its items once and then only update them.
+pub fn menu_rows(s: Status) -> Vec<MenuRow> {
+    [
+        MenuRow {
+            label: if s.pointer is .Unsupported { wigglet.config.MENU_POINTER_UNSUPPORTED } else { wigglet.config.MENU_POINTER_PERMISSION }
+            action: .Some(.FixPointer)
+            visible: s.pointer != .Ready
+            enabled: s.pointer == .NeedsPermission
+        }
+        MenuRow {
+            label: hotkey_problem(s)
+            action: .Some(.FixHotkey)
+            visible: s.hotkey_state != .Ready
+            enabled: s.hotkey_state != .Manual
+        }
+        separator(s.pointer != .Ready || s.hotkey_state != .Ready)
+        MenuRow {
+            label: wigglet.config.MENU_KEEP_AWAKE.clone()
+            action: .Some(.Toggle)
+            checked: .Some(s.enabled)
+            shortcut: if s.hotkey_state is .Ready { .Some(s.hotkey) } else { .None }
+        }
+        separator(true)
+        update_row(s.update)
+        MenuRow { label: wigglet.config.MENU_SETTINGS.clone(), action: .Some(.OpenSettings) }
+        separator(true)
+        MenuRow { label: wigglet.config.MENU_QUIT.clone(), action: .Some(.Quit) }
+    ]
+}
+
+fn hotkey_problem(s: Status) -> str {
+    let shortcut = s.hotkey.label()
+    match s.hotkey_state {
+        .NeedsSetup => "Add the $shortcut shortcut to this desktop..."
+        .Manual => "For a shortcut, bind a key to \"wigglet --toggle\""
+        _ => "$shortcut is used by another app..."
+    }
+}
+
+/// One row whose label follows the update check.
+fn update_row(u: UpdateState) -> MenuRow {
+    match u {
+        .Idle => MenuRow { label: wigglet.config.MENU_CHECK_UPDATES.clone(), action: .Some(.CheckForUpdates) }
+        .Checking => MenuRow { label: update_status(u), action: .Some(.CheckForUpdates), enabled: false }
+        .UpToDate | .Failed => MenuRow { label: update_status(u), action: .Some(.CheckForUpdates) }
+        .Available(tag) => MenuRow { label: wigglet.config.download_label(tag), action: .Some(.OpenRelease) }
+    }
+}
+
+/// The line beside "Check Now" in the settings window.
+pub fn update_status(u: UpdateState) -> str {
+    match u {
+        .Idle => ""
+        .Checking => wigglet.config.STATUS_CHECKING.clone()
+        .UpToDate => wigglet.config.STATUS_UP_TO_DATE.clone()
+        .Failed => wigglet.config.STATUS_CHECK_FAILED.clone()
+        .Available(tag) => wigglet.config.new_version_status(tag)
+    }
+}
+
+/// The tooltip of the tray icon.
+pub fn tooltip(s: Status) -> str {
+    let state = if !s.enabled {
+        "off"
+    } else {
+        match s.pointer {
+            .Ready => "on"
+            .NeedsPermission => "on, but it needs permission to move the pointer"
+            .Unsupported => "on, but this desktop does not let it move the pointer"
+        }
+    }
+    "${wigglet.config.APP_NAME}: $state"
+}

@@ -2,8 +2,8 @@
 /// Declarations only; all of them belong to the main thread, except `idle_add`.
 namespace wigglet.linux
 
-/// Any GObject: widgets, menus, the indicator, CSS providers.
-@repr(transparent) @derive(Copy)
+/// Any GObject: widgets, menus, the indicator.
+@repr(transparent) @derive(Copy, Eq)
 struct Widget { priv raw: u64 }
 
 @target(os: "linux")
@@ -15,9 +15,9 @@ pub shareable extern service Gtk {
     priv fn watch_fd(fd: i32, condition: u32, run: std.ffi.CFn<fn(i32, u32, u64) -> i32>, data: u64) -> u32 = "g_unix_fd_add"
     priv fn connect(object: Widget, signal: std.ffi.CStr, handler: std.ffi.CFn<fn(u64, u64) -> ()>, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
 
-    priv fn show(widget: Widget) = "gtk_widget_show"
     priv fn show_all(widget: Widget) = "gtk_widget_show_all"
-    priv fn hide(widget: Widget) = "gtk_widget_hide"
+    priv fn set_visible(widget: Widget, visible: i32) = "gtk_widget_set_visible"
+    priv fn set_sensitive(widget: Widget, sensitive: i32) = "gtk_widget_set_sensitive"
     priv fn add(container: Widget, child: Widget) = "gtk_container_add"
     priv fn set_margin_start(widget: Widget, margin: i32) = "gtk_widget_set_margin_start"
     priv fn set_margin_end(widget: Widget, margin: i32) = "gtk_widget_set_margin_end"
@@ -26,6 +26,8 @@ pub shareable extern service Gtk {
 
     priv fn menu() -> Option<Widget> = "gtk_menu_new"
     priv fn menu_item(@ptr label: [u8]) -> Option<Widget> = "gtk_menu_item_new_with_label"
+    priv fn check_item(@ptr label: [u8]) -> Option<Widget> = "gtk_check_menu_item_new_with_label"
+    priv fn set_check(item: Widget, active: i32) = "gtk_check_menu_item_set_active"
     priv fn set_menu_label(item: Widget, @ptr label: [u8]) = "gtk_menu_item_set_label"
     priv fn menu_separator() -> Option<Widget> = "gtk_separator_menu_item_new"
     priv fn append(menu: Widget, item: Widget) = "gtk_menu_shell_append"
@@ -52,14 +54,12 @@ pub shareable extern service Gtk {
     priv fn set_choice(combo: Widget, index: i32) = "gtk_combo_box_set_active"
     priv fn button(@ptr label: [u8]) -> Widget = "gtk_button_new_with_label"
 
-    priv fn css_provider() -> Widget = "gtk_css_provider_new"
-    priv fn load_css(provider: Widget, css: [u8], error: u64) -> i32 = "gtk_css_provider_load_from_data"
-    priv fn default_screen() -> Option<Widget> = "gdk_screen_get_default"
-    priv fn add_provider(screen: Widget, provider: Widget, priority: u32) = "gtk_style_context_add_provider_for_screen"
-
     priv fn indicator(id: std.ffi.CStr, @ptr icon: [u8], category: i32) -> Option<Widget> = "app_indicator_new"
     priv fn set_status(indicator: Widget, status: i32) = "app_indicator_set_status"
     priv fn set_icon(indicator: Widget, @ptr icon: [u8], @ptr description: [u8]) = "app_indicator_set_icon_full"
     priv fn set_indicator_title(indicator: Widget, @ptr title: [u8]) = "app_indicator_set_title"
     priv fn set_menu(indicator: Widget, menu: Widget) = "app_indicator_set_menu"
 }
+
+/// `text` with the NUL terminator C expects.
+fn c_text(text: str) -> str { "$text\0" }

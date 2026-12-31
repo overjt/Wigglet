@@ -45,7 +45,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
     ca-certificates curl file dpkg-dev pkg-config desktop-file-utils \
-    libgtk-3-dev librsvg2-dev libxtst6 libayatana-appindicator3-1 libcurl4 >/dev/null
+    libgtk-3-dev librsvg2-dev libxtst6 libayatana-appindicator3-1 >/dev/null
 
 TOOLS="$(mktemp -d)"
 trap 'rm -rf "$TOOLS"' EXIT
@@ -66,7 +66,9 @@ fetch runtime "$GITHUB/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION
 export APPIMAGE_EXTRACT_AND_RUN=1
 APPDIR="$TOOLS/Wigglet.AppDir"
 install -Dm755 "$BINARY" "$APPDIR/usr/bin/wigglet"
-install -Dm755 packaging/linux/appimage/xdg-open "$APPDIR/launcher/xdg-open"
+for program in xdg-open gsettings; do
+    install -Dm755 packaging/linux/appimage/host-program "$APPDIR/launcher/$program"
+done
 install -Dm644 packaging/linux/appimage/environment.sh "$APPDIR/apprun-hooks/0-environment.sh"
 install -Dm644 LICENSE "$APPDIR/usr/share/licenses/wigglet/LICENSE"
 export DEPLOY_GTK_VERSION=3 LINUXDEPLOY="$TOOLS/linuxdeploy" NO_STRIP=1

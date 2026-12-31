@@ -50,6 +50,7 @@ layer MemoryMouse: wigglet.MouseMover, MemoryPointer {
         y.store(target.y, .Relaxed)
         count.store(count.load(.Relaxed) + 1, .Relaxed)
     }
+    fn state() -> wigglet.PointerState { .Ready }
     fn at() -> wigglet.Point { wigglet.Point { x: x.load(.Relaxed), y: y.load(.Relaxed) } }
     fn moves() -> u64 { count.load(.Relaxed) }
 }
@@ -246,7 +247,7 @@ fn ticker(iters: u64) -> Measured needs { wigglet.MouseMover, MemoryPointer, std
     Measured { ns: since(start), sum, lateness: .Some(Lateness { mean_us, max_us }) }
 }
 
-fn update_check(iters: u64) -> Measured needs { wigglet.HttpClient } fails { BenchError } {
+fn update_check(iters: u64) -> Measured needs { http.Client } fails { BenchError } {
     let start = std.perf.now_ns()
     for _ in 0..iters {
         if (try wigglet.fetch_latest_release("0.0.1")).is_err() { fail .CaseFailed }
@@ -255,7 +256,7 @@ fn update_check(iters: u64) -> Measured needs { wigglet.HttpClient } fails { Ben
 }
 
 fn measure(name: str, iters: u64, path: Option<str>) -> Measured
-    needs { std.sys.Fs, wigglet.MouseMover, wigglet.HttpClient, std.tasks.Tasks } fails { BenchError, std.sys.IoError } {
+    needs { std.sys.Fs, wigglet.MouseMover, http.Client, std.tasks.Tasks } fails { BenchError, std.sys.IoError } {
     match name {
         "jitter" => jitter(iters)
         "toggle" => toggle(iters)
@@ -291,7 +292,7 @@ fn report(name: str, iters: u64, m: Measured) -> str {
     line
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { BenchError, std.sys.IoError } {
     let argv = std.os.args()
     if argv.len() < 2 { fail .MissingArgument }
     let name: view str = argv[0]
@@ -302,13 +303,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
         "tick_disabled" => provide { MemoryMouse } { tick_disabled(iters) }
         "ticker" => provide { MemoryMouse } { ticker(iters) }
         _ => match std.os.target() {
-            .MacOs => provide { std.tasks.PoolTasks, wigglet.macos.System, wigglet.macos.Mouse, wigglet.macos.NativeHttp } {
+            .MacOs => provide { std.tasks.PoolTasks, wigglet.Network, wigglet.macos.System, wigglet.macos.Mouse } {
                 measure(name, iters, path)?
             }
-            .Windows => provide { std.tasks.PoolTasks, wigglet.windows.System, wigglet.windows.Mouse, wigglet.windows.NativeHttp } {
+            .Windows => provide { std.tasks.PoolTasks, wigglet.Network, wigglet.windows.System, wigglet.windows.Mouse } {
                 measure(name, iters, path)?
             }
-            _ => provide { std.tasks.PoolTasks, wigglet.linux.System, wigglet.linux.NativeHttp(.None) } {
+            _ => provide { std.tasks.PoolTasks, wigglet.Network, wigglet.linux.System } {
                 // Only the pointer case needs a display, so the others also run without one.
                 if name == "pointer_pos" {
                     let .Some(display) = wigglet.linux.X11.open_display(0) else { fail .CaseFailed }

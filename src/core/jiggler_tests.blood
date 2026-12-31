@@ -67,16 +67,6 @@ test "anchor resets after disable and re-enable" {
     }
 }
 
-test "toggle_with_tray reflects every transition on the tray" {
-    provide { Recorder } {
-        let r = rig()
-        assert r.control.toggle_with_tray()
-        assert r.control.state.is_enabled()
-        assert !r.control.toggle_with_tray()
-        assert Recording.tray() == [true, false]
-    }
-}
-
 test "set_amplitude takes effect on subsequent ticks" {
     provide { Recorder } {
         let r = rig()

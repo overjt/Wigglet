@@ -10,15 +10,13 @@ pub const DEFAULT_TICK_INTERVAL_MS: u64 = 100
 pub const DEFAULT_MAX_DELTA_PX: i32 = 5
 
 pub const APP_NAME: str = "Wigglet"
-pub const TOOLTIP_ENABLED: str = "Enabled"
-pub const TOOLTIP_DISABLED: str = "Disabled"
-pub const MENU_NOTICE_PLACEHOLDER: str = "New version"
-pub const MENU_TOGGLE: str = "Toggle"
+pub const MENU_KEEP_AWAKE: str = "Keep Awake"
+pub const MENU_POINTER_PERMISSION: str = "Allow Wigglet to move the pointer..."
+pub const MENU_POINTER_UNSUPPORTED: str = "This desktop does not let apps move the pointer"
 pub const MENU_QUIT: str = "Quit"
 pub const MENU_CHECK_UPDATES: str = "Check for Updates..."
 pub const MENU_SETTINGS: str = "Settings..."
-pub const NOTICE_UP_TO_DATE: str = "Up to date"
-pub const NOTICE_CHECK_FAILED: str = "Update check failed"
+pub const STATUS_CHECK_FAILED: str = "Update check failed"
 pub const STATUS_CHECKING: str = "Checking for updates..."
 pub const STATUS_UP_TO_DATE: str = "You're up to date"
 pub const SETTINGS_TITLE: str = "Wigglet Settings"
@@ -27,14 +25,17 @@ pub const SETTINGS_GROUP_UPDATES: str = "Updates"
 pub const SETTINGS_GROUP_GENERAL: str = "General"
 pub const SETTINGS_INTERVAL: str = "Tick interval"
 pub const SETTINGS_AMPLITUDE: str = "Jitter amplitude"
+pub const SETTINGS_HOTKEY: str = "Shortcut"
 pub const SETTINGS_CHECK_UPDATES: str = "Check for updates automatically"
 pub const SETTINGS_CHECK_INTERVAL: str = "Check every"
 pub const SETTINGS_CHECK_NOW: str = "Check Now"
 pub const SETTINGS_AUTOSTART: str = "Start at login"
 pub const SETTINGS_START_ENABLED: str = "Start enabled"
+pub const SETTINGS_AUTOSTART_PENDING: str = "Start at login (allow it in System Settings > Login Items)"
 pub const SETTINGS_AUTOSTART_UNAVAILABLE: str = "Start at login (requires an app bundle)"
 pub const PERMISSION_TITLE: str = "Allow Wigglet to move the cursor"
 pub const PERMISSION_DETAILS: str = "macOS blocks it until you give permission. In System Settings, go to Privacy & Security > System & App Protection Override, add Wigglet and let it control your entire Mac."
+pub const PERMISSION_DETAILS_BEFORE_27_3: str = "macOS blocks it until you give permission. In System Settings, go to Privacy & Security > Accessibility and turn on Wigglet."
 pub const PERMISSION_OPEN: str = "Open System Settings"
 pub const PERMISSION_LATER: str = "Not Now"
 
@@ -44,18 +45,24 @@ Usage: wigglet [options]
 Options:
   --interval <ms>   Scheduler tick interval (default 100)
   --amplitude <px>  Cursor jitter amplitude in pixels (default 5)
+  --toggle          Turn the running Wigglet on or off, for a desktop shortcut
+  --doctor          Show how Wigglet works on this desktop, for bug reports
   -v, --version     Show version and exit
   -h, --help        Show this help
 
 """
 
-/// The longest notice, in bytes, that still names the release.
-const MAX_NOTICE_LEN: u64 = 64
+/// The longest release tag, in bytes, that labels still name.
+const MAX_TAG_LEN: u64 = 40
 
-/// "New version v1.2.3" for the tray notice row.
-pub fn new_version_notice(tag: str) -> str {
-    let text = "New version $tag"
-    if text.len() > MAX_NOTICE_LEN { "New version available" } else { text }
+/// "Download v1.2.3..." for the update row of the menu.
+pub fn download_label(tag: str) -> str {
+    if tag.len() > MAX_TAG_LEN { "Download the new version..." } else { "Download $tag..." }
+}
+
+/// "New version v1.2.3 available" for the settings window.
+pub fn new_version_status(tag: str) -> str {
+    if tag.len() > MAX_TAG_LEN { "New version available" } else { "New version $tag available" }
 }
 
 @derive(Copy, Eq, Show)
@@ -66,6 +73,10 @@ pub struct Options {
     /// override it.
     pub interval_explicit: bool = false
     pub amplitude_explicit: bool = false
+    /// Ask the running copy to toggle instead of starting one.
+    pub toggle: bool = false
+    /// Print a diagnosis instead of starting.
+    pub doctor: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -81,6 +92,10 @@ pub fn parse_args(args: [str]) -> Options fails { ParseError } {
             fail .HelpRequested
         } else if arg == "-v" || arg == "--version" {
             fail .VersionRequested
+        } else if arg == "--toggle" {
+            opts.toggle = true
+        } else if arg == "--doctor" {
+            opts.doctor = true
         } else if arg == "--interval" {
             i += 1
             if i >= args.len() { fail .InvalidArguments }

@@ -2,9 +2,9 @@
 /// run loop. AppKit work happens on the main thread; other threads post to it.
 namespace wigglet.macos
 
-const KEY_CODE_J: u32 = 38
-/// `cmdKey | shiftKey`: the hotkey is Cmd+Shift+J.
-const HOTKEY_MODIFIERS: u32 = 0x0300
+/// The virtual key codes of `A` to `Z`, which name places on the keyboard.
+const KEY_CODES: [u32; 26] =
+    [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6]
 /// `'Wggl'`
 const HOTKEY_SIGNATURE: u32 = 0x5767676C
 const EVENT_CLASS_KEYBOARD: u32 = 0x6B657962
@@ -29,34 +29,34 @@ shareable extern service Carbon {
     fn install_event_handler(target: Obj, handler: std.ffi.CFn<fn(u64, Option<Obj>, u64) -> i32>, count: u32, spec: EventTypeSpec, context: u64, mut out: u64) -> i32 = "InstallEventHandler"
     fn register_hot_key(key: u32, modifiers: u32, move id: HotKeyId, target: Obj, options: u32, mut out: u64) -> i32 = "RegisterEventHotKey"
     fn is_trusted(options: Obj) -> bool = "AXIsProcessTrustedWithOptions"
-    fn may_post_events() -> bool = "CGPreflightPostEventAccess"
+    fn unregister_hot_key(hotkey: u64) -> i32 = "UnregisterEventHotKey"
 }
 
 @target(os: "macos")
 shareable extern service MenuCallbacks {
-    @c_symbol("wigglet_toggle_clicked") fn toggle_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
-    @c_symbol("wigglet_quit_clicked") fn quit_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
-    @c_symbol("wigglet_notice_clicked") fn notice_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
-    @c_symbol("wigglet_check_updates_clicked") fn check_updates_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
-    @c_symbol("wigglet_settings_clicked") fn settings_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("wigglet_menu_clicked") fn menu_clicked() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
     @c_symbol("wigglet_hotkey_pressed") fn hotkey_pressed() -> std.ffi.CFn<fn(u64, Option<Obj>, u64) -> i32>
     @c_symbol("wigglet_main_thread_message") fn main_thread_message() -> std.ffi.CFn<fn(u64) -> ()>
 }
 
-/// The parts of the menu bar item that change.
-@derive(Copy)
-struct MenuBar { button: Obj, icon_on: Obj, icon_off: Obj, notice: Obj }
+/// The menu bar item and its menu items, one for each of [[wigglet.menu_rows]].
+struct MenuBar { button: Obj, icon_on: Obj, icon_off: Obj, items: Vec<Obj> }
 
 /// What the main thread's callbacks work on. It lives in a thread-pinned `std.hot` box, whose id
 /// the operating system hands back to each callback; Blood has no mutable globals. Callbacks copy
 /// what they need out of the box, so one that runs inside another never finds it taken.
 linear struct Ui {
     app: std.sync.Shared<wigglet.App>
+    status: wigglet.Status
     menu_bar: MenuBar
-    window: Option<SettingsWindow>
+    window: Option<SettingsWindow> = .None
+    /// The registered shortcut, 0 for none.
+    hotkey: u64 = 0
+    /// Set while the alert about the missing permission is open; it runs an event loop of its own.
+    explaining: bool = false
 }
 
-fn with_app(ui: u64, act: wigglet.App -> ()) {
+fn with_app<R>(ui: u64, act: wigglet.App -> R) -> R {
     let app = std.hot.with_box<Ui, std.sync.Shared<wigglet.App>>(ui) { u => u.app.share() }
     defer std.sync.Shared.release(move app)
     std.sync.Shared.with(app) { a => act(a) }
@@ -64,6 +64,10 @@ fn with_app(ui: u64, act: wigglet.App -> ()) {
 
 fn settings_window(ui: u64) -> Option<SettingsWindow> {
     std.hot.with_box<Ui, Option<SettingsWindow>>(ui) { u => u.window }
+}
+
+fn current_status(ui: u64) -> wigglet.Status {
+    std.hot.with_box<Ui, wigglet.Status>(ui) { u => u.status.clone() }
 }
 
 struct Message { ui: u64, change: wigglet.UiChange }
@@ -80,33 +84,78 @@ layer MainQueue(ui: u64): wigglet.MainThread needs { Dispatch, MenuCallbacks } {
 @c_fn("wigglet_main_thread_message")
 fn main_thread_message(message: u64) {
     let Message { ui, change } = std.hot.box_into_inner<Message>(message)
-    let menu_bar = std.hot.with_box<Ui, MenuBar>(ui) { u => u.menu_bar }
-    provide { Foundation, AppKit } {
+    provide { System, SettingsCallbacks } {
         match change {
-            .Enabled(on) => menu_bar.show_enabled(on)
-            .Notice(.Some(text)) => {
-                AppKit.set_title(menu_bar.notice, ns(text))
-                AppKit.set_hidden(menu_bar.notice, false)
-            }
-            .Notice(.None) => AppKit.set_hidden(menu_bar.notice, true)
-            .Status(text) => {
-                if settings_window(ui) is .Some(w) {
-                    AppKit.set_text(w.status, ns(text ?? ""))
-                }
+            .Run(.Toggle) => toggle(ui)
+            .Run(.ShowSettings) => show_settings(ui)
+            _ => {
+                if (std.hot.with_box_mut<Ui, bool>(ui) { mut u => u.status.apply(change) }) { show_status(ui) }
+                // Whoever uses the shortcut does not see the menu, and nothing would move.
+                if change == .Enabled(true) && !CoreGraphics.may_post_events() { explain_missing_permission(ui) }
             }
         }
     }
 }
 
-fn MenuBar.show_enabled(m: MenuBar, on: bool) needs { Foundation, AppKit } {
-    AppKit.set_image(m.button, if on { m.icon_on } else { m.icon_off })
-    AppKit.set_tool_tip(m.button, ns(if on { wigglet.config.TOOLTIP_ENABLED } else { wigglet.config.TOOLTIP_DISABLED }))
+/// Draws the status in the menu bar and the settings window.
+fn show_status(ui: u64) needs { Foundation, AppKit } {
+    let status = current_status(ui)
+    let bar = std.hot.with_box<Ui, MenuBar>(ui) { u => u.menu_bar.clone() }
+    AppKit.set_image(bar.button, if status.enabled { bar.icon_on } else { bar.icon_off })
+    AppKit.set_tool_tip(bar.button, ns(wigglet.tooltip(status)))
+    let rows = wigglet.menu_rows(status)
+    for i in 0..rows.len() { show_row(bar.items[i], rows[i]) }
+    if settings_window(ui) is .Some(w) { AppKit.set_text(w.status, ns(wigglet.update_status(status.update))) }
+}
+
+fn show_row(item: Obj, row: wigglet.MenuRow) needs { Foundation, AppKit } {
+    AppKit.set_hidden(item, !row.visible)
+    if row.action is .None { return }
+    AppKit.set_title(item, ns(row.label))
+    AppKit.set_enabled(item, row.enabled)
+    AppKit.set_state(item, if row.checked == .Some(true) { 1 } else { 0 })
+    if row.shortcut is .Some(h) {
+        AppKit.set_key(item, ns(wigglet.key_name(h.key_index()).lower()))
+        AppKit.set_key_modifiers(item, key_equivalent_modifiers(h))
+    } else {
+        AppKit.set_key(item, ns(""))
+    }
+}
+
+/// `NSEventModifierFlags`
+fn key_equivalent_modifiers(h: wigglet.Hotkey) -> u64 {
+    let mask: u64 = 0
+    if h.has(wigglet.MOD_SHIFT) { mask |= 1 << 17 }
+    if h.has(wigglet.MOD_CTRL) { mask |= 1 << 18 }
+    if h.has(wigglet.MOD_ALT) { mask |= 1 << 19 }
+    if h.has(wigglet.MOD_SUPER) { mask |= 1 << 20 }
+    mask
 }
 
 @target(os: "macos")
-@c_fn("wigglet_toggle_clicked")
-fn toggle_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
-    provide { Runtime, Dispatch, MenuCallbacks } { toggle(context_of(this)) }
+@c_fn("wigglet_menu_clicked")
+fn menu_clicked(this: Obj, _sel: Sel, sender: Option<Obj>) {
+    let .Some(item) = sender else { return }
+    provide { System, SettingsCallbacks } {
+        let ui = context_of(this)
+        let rows = wigglet.menu_rows(current_status(ui))
+        if rows[AppKit.tag(item).to_u64()].action is .Some(action) { perform(ui, action) }
+    }
+}
+
+fn perform(ui: u64, action: wigglet.MenuAction) needs { System, SettingsCallbacks } {
+    match action {
+        .FixPointer => explain_missing_permission(ui)
+        // Another program has it: choose a different one.
+        .FixHotkey | .OpenSettings => show_settings(ui)
+        .Toggle => toggle(ui)
+        .CheckForUpdates => with_app<()>(ui) { app => app.request_update_check() }
+        .OpenRelease => open_page(wigglet.RELEASES_PAGE_URL)
+        .Quit => {
+            with_app<()>(ui) { app => app.quit() }
+            AppKit.terminate(AppKit.application(AppKit.application_class()), .None)
+        }
+    }
 }
 
 @target(os: "macos")
@@ -121,38 +170,13 @@ fn hotkey_pressed(_next: u64, event: Option<Obj>, ui: u64) -> i32 {
 }
 
 fn toggle(ui: u64) needs { Dispatch, MenuCallbacks } {
-    provide { MainQueue(ui), wigglet.PostedUi } { with_app(ui) { app => app.toggle() } }
+    provide { MainQueue(ui) } { with_app<()>(ui) { app => app.toggle() } }
 }
 
-@target(os: "macos")
-@c_fn("wigglet_quit_clicked")
-fn quit_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
-    provide { Runtime, AppKit } {
-        with_app(context_of(this)) { app => app.quit() }
-        AppKit.terminate(AppKit.application(AppKit.application_class()), .None)
+fn open_page(address: str) needs { Foundation, AppKit } {
+    if AppKit.url(AppKit.url_class(), ns(address)) is .Some(page) {
+        let _ = AppKit.open_url(AppKit.workspace(AppKit.workspace_class()), page)
     }
-}
-
-@target(os: "macos")
-@c_fn("wigglet_notice_clicked")
-fn notice_clicked(_this: Obj, _sel: Sel, _sender: Option<Obj>) {
-    provide { Foundation, AppKit, UrlSession } {
-        if UrlSession.url(UrlSession.url_class(), ns(wigglet.RELEASES_PAGE_URL)) is .Some(page) {
-            let _ = AppKit.open_url(AppKit.workspace(AppKit.workspace_class()), page)
-        }
-    }
-}
-
-@target(os: "macos")
-@c_fn("wigglet_check_updates_clicked")
-fn check_updates_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
-    provide { Runtime } { with_app(context_of(this)) { app => app.request_update_check() } }
-}
-
-@target(os: "macos")
-@c_fn("wigglet_settings_clicked")
-fn settings_clicked(this: Obj, _sel: Sel, _sender: Option<Obj>) {
-    provide { Runtime, Foundation, AppKit, SettingsCallbacks } { show_settings(context_of(this)) }
 }
 
 /// Shows the settings window, building it the first time.
@@ -162,7 +186,7 @@ fn show_settings(ui: u64) needs { Runtime, Foundation, AppKit, SettingsCallbacks
         std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = built }
     }
     let .Some(window) = settings_window(ui) else { return }
-    with_app(ui) { app => window.show(app.settings()) }
+    window.show(with_app<wigglet.Settings>(ui) { app => app.settings() })
 }
 
 fn load_icon(png: [u8]) -> Option<Obj> needs { Foundation, AppKit } {
@@ -173,16 +197,17 @@ fn load_icon(png: [u8]) -> Option<Obj> needs { Foundation, AppKit } {
     .Some(icon)
 }
 
-fn add_menu_item(menu: Obj, handler: Obj, title: str, action: std.ffi.CStr) -> Obj needs { Runtime, Foundation, AppKit } {
-    let item = AppKit.init_menu_item(
-        Foundation.alloc(AppKit.menu_item_class()), ns(title), Runtime.selector(action), ns(""))
+/// Creates the item for `row`, which is number `index` of the menu.
+fn add_menu_row(menu: Obj, handler: Obj, index: u64, row: wigglet.MenuRow) -> Obj needs { Runtime, Foundation, AppKit } {
+    let item = if row.action is .None {
+        AppKit.separator_item(AppKit.menu_item_class())
+    } else {
+        AppKit.init_menu_item(Foundation.alloc(AppKit.menu_item_class()), ns(row.label), Runtime.selector(c"menuClicked:"), ns(""))
+    }
     AppKit.set_target(item, handler)
+    AppKit.set_tag(item, index.to_i64())
     AppKit.add_item(menu, item)
     item
-}
-
-fn add_menu_separator(menu: Obj) needs { AppKit } {
-    AppKit.add_item(menu, AppKit.separator_item(AppKit.menu_item_class()))
 }
 
 /// Installs the menu bar item and returns the box its callbacks work on.
@@ -195,30 +220,19 @@ fn install_menu_bar(app: std.sync.Shared<wigglet.App>) -> u64 needs { Runtime, F
     let .Some(icon_on) = load_icon(wigglet.icons.ON) else { fail .CocoaUnavailable }
     let .Some(icon_off) = load_icon(wigglet.icons.OFF) else { fail .CocoaUnavailable }
 
-    let methods: [Method; 5] = [
-        Method { name: c"toggleClicked:", imp: Imp.of(MenuCallbacks.toggle_clicked()), types: ACTION_TYPES }
-        Method { name: c"quitClicked:", imp: Imp.of(MenuCallbacks.quit_clicked()), types: ACTION_TYPES }
-        Method { name: c"noticeClicked:", imp: Imp.of(MenuCallbacks.notice_clicked()), types: ACTION_TYPES }
-        Method { name: c"checkUpdatesClicked:", imp: Imp.of(MenuCallbacks.check_updates_clicked()), types: ACTION_TYPES }
-        Method { name: c"settingsClicked:", imp: Imp.of(MenuCallbacks.settings_clicked()), types: ACTION_TYPES }
-    ]
-    let .Some(cls) = register_handler(c"WiggletHandler", methods) else { fail .CocoaUnavailable }
+    let .Some(cls) = register_handler(c"WiggletHandler", [
+        Method { name: c"menuClicked:", imp: Imp.of(MenuCallbacks.menu_clicked()), types: ACTION_TYPES }
+    ]) else { fail .CocoaUnavailable }
     let handler = new_handler(cls, 0)
 
+    let status = wigglet.Status { hotkey: std.sync.Shared.with(app) { a => a.settings().hotkey } }
     let menu = Foundation.init(Foundation.alloc(AppKit.menu_class()))
-    let notice = add_menu_item(menu, handler, wigglet.config.MENU_NOTICE_PLACEHOLDER, c"noticeClicked:")
-    AppKit.set_hidden(notice, true)
-    add_menu_separator(menu)
-    let _ = add_menu_item(menu, handler, wigglet.config.MENU_TOGGLE, c"toggleClicked:")
-    add_menu_separator(menu)
-    let _ = add_menu_item(menu, handler, wigglet.config.MENU_CHECK_UPDATES, c"checkUpdatesClicked:")
-    let _ = add_menu_item(menu, handler, wigglet.config.MENU_SETTINGS, c"settingsClicked:")
-    add_menu_separator(menu)
-    let _ = add_menu_item(menu, handler, wigglet.config.MENU_QUIT, c"quitClicked:")
+    AppKit.set_autoenables(menu, false)
+    let items: Vec<Obj> = []
+    for row in wigglet.menu_rows(status) { items.push(add_menu_row(menu, handler, items.len(), row)) }
 
-    let menu_bar = MenuBar { button, icon_on, icon_off, notice }
-    menu_bar.show_enabled(false)
-    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), menu_bar, window: .None }) {
+    let menu_bar = MenuBar { button, icon_on, icon_off, items: move items }
+    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), status, menu_bar: move menu_bar }) {
         .Ok(id) => id
         .Err(rejected) => {
             let Ui { app: unused, .. } = move rejected
@@ -226,6 +240,7 @@ fn install_menu_bar(app: std.sync.Shared<wigglet.App>) -> u64 needs { Runtime, F
             fail .CocoaUnavailable
         }
     }
+    show_status(ui)
     let _ = Runtime.set_ivar(handler, CONTEXT_IVAR, ui)
     AppKit.set_menu(item, menu)
     ui
@@ -240,20 +255,24 @@ fn ask_for_accessibility() needs { Foundation, Carbon } {
     let _ = Carbon.is_trusted(options)
 }
 
-/// macOS 27.3 stopped showing the prompt that [[ask_for_accessibility]] requests, so from that
-/// version on the application itself explains what to do and opens the right settings page.
-fn explain_missing_permission(ns_app: Obj) needs { Foundation, AppKit, Carbon, UrlSession } {
-    if Carbon.may_post_events() || !system_prompt_is_gone() { return }
+/// Explains the missing permission and opens the settings page that gives it. macOS 27.3 stopped
+/// showing the prompt that [[ask_for_accessibility]] requests, and before that it shows it once.
+fn explain_missing_permission(ui: u64) needs { Foundation, AppKit } {
+    let open = std.hot.with_box_mut<Ui, bool>(ui) { mut u =>
+        let was = u.explaining
+        u.explaining = true
+        was
+    }
+    if open { return }
     let alert = Foundation.autorelease(Foundation.init(Foundation.alloc(AppKit.alert_class())))
     AppKit.set_message(alert, ns(wigglet.config.PERMISSION_TITLE))
-    AppKit.set_details(alert, ns(wigglet.config.PERMISSION_DETAILS))
+    AppKit.set_details(alert, ns(if system_prompt_is_gone() { wigglet.config.PERMISSION_DETAILS } else { wigglet.config.PERMISSION_DETAILS_BEFORE_27_3 }))
     let _ = AppKit.add_alert_button(alert, ns(wigglet.config.PERMISSION_OPEN))
     let _ = AppKit.add_alert_button(alert, ns(wigglet.config.PERMISSION_LATER))
-    AppKit.activate(ns_app, true)
-    if AppKit.run_alert(alert) != ALERT_FIRST_BUTTON { return }
-    if UrlSession.url(UrlSession.url_class(), ns(PERMISSION_SETTINGS_URL)) is .Some(page) {
-        let _ = AppKit.open_url(AppKit.workspace(AppKit.workspace_class()), page)
-    }
+    AppKit.activate(AppKit.application(AppKit.application_class()), true)
+    let answer = AppKit.run_alert(alert)
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.explaining = false }
+    if answer == ALERT_FIRST_BUTTON { open_page(PERMISSION_SETTINGS_URL) }
 }
 
 fn system_prompt_is_gone() -> bool needs { Foundation } {
@@ -261,37 +280,63 @@ fn system_prompt_is_gone() -> bool needs { Foundation } {
     v.major > 27 || (v.major == 27 && v.minor >= 3)
 }
 
-fn register_hotkey(ui: u64) needs { Carbon, MenuCallbacks } fails { wigglet.StartupError } {
+fn install_hotkey_handler(ui: u64) needs { Carbon, MenuCallbacks } fails { wigglet.StartupError } {
     let unused: u64 = 0
     let spec = EventTypeSpec { class: EVENT_CLASS_KEYBOARD, kind: EVENT_HOT_KEY_PRESSED }
     if Carbon.install_event_handler(Carbon.event_target(), MenuCallbacks.hotkey_pressed(), 1, spec, ui, mut unused) != 0 {
         fail .EventHandlerInstallFailed
     }
+}
+
+/// `cmdKey`, `shiftKey`, `optionKey` and `controlKey`
+fn carbon_modifiers(h: wigglet.Hotkey) -> u32 {
+    let mask: u32 = 0
+    if h.has(wigglet.MOD_SUPER) { mask |= 0x0100 }
+    if h.has(wigglet.MOD_SHIFT) { mask |= 0x0200 }
+    if h.has(wigglet.MOD_ALT) { mask |= 0x0800 }
+    if h.has(wigglet.MOD_CTRL) { mask |= 0x1000 }
+    mask
+}
+
+/// Makes the shortcut in the settings the one that works.
+fn bind_hotkey(ui: u64) needs { Foundation, AppKit, Carbon } {
+    let old = std.hot.with_box<Ui, u64>(ui) { u => u.hotkey }
+    if old != 0 { let _ = Carbon.unregister_hot_key(old) }
+    let hotkey = with_app<wigglet.Hotkey>(ui) { app => app.settings().hotkey }
+    let registered: u64 = 0
     let id = HotKeyId { signature: HOTKEY_SIGNATURE, id: 1 }
-    if Carbon.register_hot_key(KEY_CODE_J, HOTKEY_MODIFIERS, id, Carbon.event_target(), 0, mut unused) != 0 {
-        fail .HotkeyRegisterFailed
+    let outcome = Carbon.register_hot_key(KEY_CODES[hotkey.key_index()], carbon_modifiers(hotkey), id, Carbon.event_target(), 0, mut registered)
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u =>
+        u.hotkey = if outcome == 0 { registered } else { 0 }
+        u.status.hotkey = hotkey
+        u.status.hotkey_state = if outcome == 0 { .Ready } else { .Taken }
     }
+    show_status(ui)
 }
 
 /// Every interface [[run]] needs from the operating system.
-pub bundle System = { Runtime, Foundation, AppKit, Carbon, Dispatch, UrlSession, CoreGraphics, MenuCallbacks }
+pub bundle System = { Runtime, Foundation, AppKit, Carbon, Dispatch, CoreGraphics, MenuCallbacks }
 
 /// Shows the menu bar item and runs `app` until the user quits. Quitting ends the process from
 /// inside the run loop, as AppKit applications do.
-pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64) needs { System, std.sys.Clock, std.tasks.Tasks } fails { wigglet.StartupError } {
+pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64, socket: Option<str>)
+    needs { System, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { wigglet.StartupError } {
     let pool = Runtime.push_pool()
     ask_for_accessibility()
     let ui = install_menu_bar(app)?
-    register_hotkey(ui)?
+    install_hotkey_handler(ui)?
+    bind_hotkey(ui)
     Runtime.pop_pool(pool)
-    provide { Mouse, MainQueue(ui), wigglet.PostedUi, NativeHttp } {
+    provide { Mouse, MainQueue(ui) } {
         std.sync.Shared.with(app) { a =>
-            a.run(seed) {
+            a.run(seed, socket) {
                 let ns_app = AppKit.application(AppKit.application_class())
                 let _ = AppKit.set_activation_policy(ns_app, ACTIVATION_POLICY_ACCESSORY)
                 AppKit.activate(ns_app, true)
                 AppKit.finish_launching(ns_app)
-                explain_missing_permission(ns_app)
+                // A jiggler that starts enabled explains it when that is shown.
+                let explain = system_prompt_is_gone() && !a.settings().start_enabled
+                if explain && !CoreGraphics.may_post_events() { explain_missing_permission(ui) }
                 AppKit.run(ns_app)
             }
         }

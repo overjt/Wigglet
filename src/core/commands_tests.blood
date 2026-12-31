@@ -1,0 +1,37 @@
+namespace wigglet
+
+@target(os = "linux", os = "macos")
+test "a second copy reaches the first one, and nobody else" {
+    provide { std.sys.Host, Recorder } {
+        // Not in the tests' own temporary directory: macOS allows a socket path 103 bytes.
+        let socket = "/tmp/wigglet-test-${std.sys.Process.pid()}.sock"
+        assert !send_command(socket, .Toggle)
+
+        let listener = std.sys.Unix.listen_with_mode(socket, SOCKET_BACKLOG, SOCKET_MODE)?
+        defer { let _ = (try std.sys.Fs.remove(socket)).is_ok() }
+        // The backlog keeps all of it until the first copy listens.
+        assert send_command(socket, .Toggle)
+        assert send_command(socket, .ShowSettings)
+        wake_commands(socket)
+        let app = App.new(Settings {}, .None)
+        app.stop()
+        let served = try app.serve_commands(listener)
+        std.sys.Net.close(move listener)?
+        assert served.is_ok()
+        assert Recording.posted() == [.Run(.Toggle), .Run(.ShowSettings)]
+    }
+}
+
+test "command codes map both ways" {
+    for c in [Command.Toggle, Command.ShowSettings] { assert command_from(c.code()) == .Some(c) }
+    assert command_from(0) == .None
+}
+
+test "the socket is in the runtime directory, or beside the settings" {
+    provide { std.sys.Env.Test } {
+        assert command_socket(.None) == .None
+        assert command_socket(.Some("/cfg")) == .Some("/cfg/wigglet.sock")
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/7")
+        assert command_socket(.Some("/cfg")) == .Some("/run/user/7/wigglet.sock")
+    }
+}
