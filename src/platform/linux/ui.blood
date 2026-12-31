@@ -80,6 +80,13 @@ fn main_thread_message(message: u64) -> i32 {
     let Message { ui, change } = std.hot.box_into_inner<Message>(message)
     provide { std.sys.Host, PortalWork, SettingsCallbacks } {
         match change {
+            .Restart(program) => {
+                let command: Vec<str> = [program.clone()]
+                if current_status(ui).enabled { command.push("--on") }
+                wigglet.start_after_exit(command)
+                with_app<()>(ui) { app => app.quit() }
+                Gtk.quit()
+            }
             .Run(.Toggle) => toggle(ui)
             .Run(.ShowSettings) => show_settings(ui)
             _ => {
@@ -117,7 +124,7 @@ fn show_status(ui: u64) needs { Gtk } {
         let keys = std.hot.with_box<Ui, Option<str>>(ui) { u => u.assigned_keys.clone() }
         for i in 0..rows.len() { show_row(tray.items[i], rows[i], keys) }
     }
-    if settings_window(ui) is .Some(w) { Gtk.set_text(w.status, c_text(wigglet.update_status(status.update))) }
+    if settings_window(ui) is .Some(w) { w.show_update(status.update) }
 }
 
 fn show_row(item: Widget, row: wigglet.MenuRow, keys: Option<str>) needs { Gtk } {
@@ -158,6 +165,7 @@ fn perform(ui: u64, action: wigglet.MenuAction) needs { X11, XcbKeys, PortalWork
         .FixHotkey => fix_hotkey(ui)
         .Toggle => toggle(ui)
         .CheckForUpdates => with_app<()>(ui) { app => app.request_update_check() }
+        .InstallUpdate => with_app<()>(ui) { app => app.request_install() }
         .OpenRelease => open_page(wigglet.RELEASES_PAGE_URL)
         .OpenSettings => show_settings(ui)
         .Quit => {
@@ -233,7 +241,10 @@ fn show_settings(ui: u64) needs { Files, Gtk, SettingsCallbacks } {
             let built = SettingsWindow.build(ui)
             std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = .Some(built) }
         }
-        if settings_window(ui) is .Some(w) { w.show(with_app<wigglet.Settings>(ui) { app => app.settings() }) }
+        if settings_window(ui) is .Some(w) {
+            w.show_update(current_status(ui).update)
+            w.show(with_app<wigglet.Settings>(ui) { app => app.settings() })
+        }
     }
 }
 
@@ -362,7 +373,10 @@ fn start_interface(app: std.sync.Shared<wigglet.App>, bus: Option<Bus>, x11: Opt
 }
 
 fn run_app(app: std.sync.Shared<wigglet.App>, ui: u64, seed: u64, socket: Option<str>) needs { System, Machine, wigglet.MouseMover, http.Client } {
-    provide { MainLoop(ui) } {
+    // Without a path updates fail, and the menu leads to the download page.
+    let program = std.sys.Process.self_path() ?? ""
+    let installed = installed_path(program)
+    provide { MainLoop(ui), PackageInstaller(installed, installed != program) } {
         std.sync.Shared.with(app) { a => a.run(seed, socket) { Gtk.main_loop() } }
     }
     release_ui(std.hot.box_into_inner<Ui>(ui))

@@ -47,6 +47,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
 
     let app = std.sync.Shared.new<App>(App.new(settings.clamped(), move settings_dir))
     defer std.sync.Shared.release(move app)
+    if options.on { std.sync.Shared.with(app) { a => a.turn_on_at_start() } }
     try {
         provide { std.tasks.PoolTasks, Network } {
             match std.os.target() {

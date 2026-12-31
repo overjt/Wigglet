@@ -16,7 +16,7 @@ src/
 │   ├── config.blood          # Intervals, deltas, UI strings, command-line parsing
 │   ├── integers.blood        # Command-line integer syntax
 │   ├── settings.blood        # Persistent settings: JSON round-trip, per-OS config dir
-│   ├── updater.blood         # GitHub Releases check: version compare, JSON parse, HttpClient
+│   ├── updater.blood         # GitHub Releases: version compare, JSON parse, choice and download of the file
 │   ├── jitter.blood          # Seeded random ±N px offset generator (xoshiro256++)
 │   ├── app_state.blood       # Thread-safe enabled flag (atomic)
 │   ├── jiggler.blood         # Decision logic: tick, live amplitude
@@ -24,7 +24,8 @@ src/
 │   ├── hotkey.blood          # The global shortcut: choices, labels, settings syntax
 │   └── commands.blood        # Single instance: a second copy's request to the first one
 ├── platform/
-│   ├── services.blood        # MouseMover and MainThread services
+│   ├── services.blood        # MouseMover, Installer and MainThread services
+│   ├── replace.blood         # Shared by the installers: replace a running program, start the new one
 │   ├── network.blood         # HTTPS in Blood: pkg/http over pkg/tls
 │   ├── icons.blood           # Generated from the PNGs by tools/embed-icons.sh
 │   ├── macos/                # AppKit tray and settings, Carbon hotkey, CGEvent mouse
@@ -44,7 +45,7 @@ Icon notes: `src/platform/iconon.png` and `iconoff.png` are the macOS menu bar t
 
 **Jiggler strategy**: anchor + jitter. `MouseMover` exposes `position`/`move_to` (absolute coordinates); while enabled the cursor vibrates around an anchor instead of a random walk, and if the user moves the pointer between ticks the jiggler skips a tick and re-anchors (never fights the user). Runtime options: persisted `settings.json`, overridable per run via `--interval <ms>`, `--amplitude <px>`; the settings window applies changes live through atomics.
 
-**Update checks**: `core/updater.blood` asks the GitHub "latest release" API through `http.Client`, which `platform/network.blood` provides with Blood's own `pkg/http` and `pkg/tls` on every system. That TLS is unaudited, by choice of the maintainer: it is fine for a check that only shows a version, and must not carry downloads. Tests answer with `http.Client.Stub`. The checks run in `App.run_updates` (startup delay, then every `check_interval_hours`; "Check for Updates..." pokes the same loop). A newer tag turns the update row of the menu into a link to the releases page; nothing is ever downloaded or installed automatically.
+**Updates**: `core/updater.blood` asks the GitHub "latest release" API through `http.Client`, which `platform/network.blood` provides with Blood's own `pkg/http` and `pkg/tls` on every system. That TLS is unaudited, by choice of the maintainer: it carries the downloads too, which are compared with the SHA-256 digest from the same API. Tests answer with `http.Client.Stub`. The checks run in `App.run_updates` (startup delay, then every `check_interval_hours`; "Check for Updates..." pokes the same loop). A newer tag turns the update row into "Install ... and Restart"; only that click (or "Install Now" in the settings) downloads anything. `App.install_update` then picks the asset by `Package.file_name`, which must match the names `main.yml` publishes, and hands the bytes to the `Installer` layer of the back end (`platform/<os>/install.blood`). Success posts `UiChange.Restart`: the main thread quits and the new copy starts once the old one is gone, with `--on` if it was jiggling. Any failure turns the row into a link to the releases page.
 
 **Platform contract** (each `platform/<os>/ui.blood`):
 - `run(app, seed, socket)` (Windows has no socket) creates the tray, registers the hotkey, provides the service layers and calls `App.run` with the OS event loop, which blocks the main thread until Quit

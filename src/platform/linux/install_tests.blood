@@ -1,0 +1,8 @@
+namespace wigglet.linux
+
+test "packages are installed by the package manager of the system" {
+    assert install_command(.Deb, "/d/w.deb", false) == ["apt-get", "install", "-y", "/d/w.deb"]
+    assert install_command(.Rpm, "/d/w.rpm", false) == ["dnf", "install", "-y", "/d/w.rpm"]
+    assert install_command(.Rpm, "/d/w.rpm", true)[0] == "zypper"
+    assert install_command(.Pacman, "/d/w.zst", false)[0] == "pacman"
+}

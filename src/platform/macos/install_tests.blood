@@ -1,0 +1,6 @@
+namespace wigglet.macos
+
+test "bundle_of finds the bundle around an executable" {
+    assert bundle_of("/Applications/Wigglet.app/Contents/MacOS/Wigglet") == .Some("/Applications/Wigglet.app")
+    assert bundle_of("/usr/local/bin/wigglet") == .None
+}

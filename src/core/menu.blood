@@ -25,7 +25,16 @@ pub enum HotkeyState {
 }
 
 @derive(Eq, Show)
-pub enum UpdateState { Idle, Checking, UpToDate, Failed, Available { tag: str } }
+pub enum UpdateState {
+    Idle
+    Checking
+    UpToDate
+    Failed
+    Available { tag: str }
+    Downloading { tag: str, percent: u64 }
+    Installing { tag: str }
+    InstallFailed { tag: str }
+}
 
 /// Everything the tray and the settings window show besides the settings themselves.
 @derive(Eq, Show)
@@ -45,6 +54,8 @@ pub enum UiChange {
     Update { state: UpdateState }
     /// Another copy asks for this.
     Run { command: Command }
+    /// An update is in place: end, and start `program` instead.
+    Restart { program: str }
 }
 
 /// Folds `change` into the status; false when it shows nothing new.
@@ -54,14 +65,14 @@ pub fn Status.apply(mut s: Status, change: UiChange) -> bool {
         .Enabled(on) => { s.enabled = on }
         .Pointer(state) => { s.pointer = state }
         .Update(state) => { s.update = state.clone() }
-        .Run(_) => {}
+        .Run(_) | .Restart(_) => {}
     }
     s != before
 }
 
 /// What picking a menu row does.
 @derive(Copy, Eq, Show)
-pub enum MenuAction { FixPointer, FixHotkey, Toggle, CheckForUpdates, OpenRelease, OpenSettings, Quit }
+pub enum MenuAction { FixPointer, FixHotkey, Toggle, CheckForUpdates, InstallUpdate, OpenRelease, OpenSettings, Quit }
 
 @derive(Eq, Show)
 pub struct MenuRow {
@@ -125,11 +136,18 @@ fn update_row(u: UpdateState) -> MenuRow {
         .Idle => MenuRow { label: wigglet.config.MENU_CHECK_UPDATES.clone(), action: .Some(.CheckForUpdates) }
         .Checking => MenuRow { label: update_status(u), action: .Some(.CheckForUpdates), enabled: false }
         .UpToDate | .Failed => MenuRow { label: update_status(u), action: .Some(.CheckForUpdates) }
-        .Available(tag) => MenuRow { label: wigglet.config.download_label(tag), action: .Some(.OpenRelease) }
+        .Available(tag) => MenuRow { label: wigglet.config.install_label(tag), action: .Some(.InstallUpdate) }
+        .Downloading { .. } | .Installing(_) => MenuRow { label: update_status(u), action: .Some(.InstallUpdate), enabled: false }
+        .InstallFailed(tag) => MenuRow { label: wigglet.config.install_failed_label(tag), action: .Some(.OpenRelease) }
     }
 }
 
-/// The line beside "Check Now" in the settings window.
+/// The button in the settings window that does the next step of an update.
+pub fn update_button(u: UpdateState) -> str {
+    if u is .Available(_) { wigglet.config.SETTINGS_INSTALL_NOW.clone() } else { wigglet.config.SETTINGS_CHECK_NOW.clone() }
+}
+
+/// The line beside [[update_button]] in the settings window.
 pub fn update_status(u: UpdateState) -> str {
     match u {
         .Idle => ""
@@ -137,6 +155,9 @@ pub fn update_status(u: UpdateState) -> str {
         .UpToDate => wigglet.config.STATUS_UP_TO_DATE.clone()
         .Failed => wigglet.config.STATUS_CHECK_FAILED.clone()
         .Available(tag) => wigglet.config.new_version_status(tag)
+        .Downloading { tag, percent } => wigglet.config.downloading_status(tag, percent)
+        .Installing(tag) => wigglet.config.installing_status(tag)
+        .InstallFailed(_) => wigglet.config.STATUS_INSTALL_FAILED.clone()
     }
 }
 

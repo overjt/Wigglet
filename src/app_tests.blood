@@ -110,7 +110,7 @@ test "the schedule keeps fixed multiples and resynchronizes when late" {
 
 test "a manual check that finds nothing says so for six seconds" {
     provide { Recorder, std.sys.Clock.Test, http.Client.Stub(canned(200, RELEASE)) } {
-        with_app(Settings {}) { app => app.check_for_updates("1.2.0", true) }
+        with_app(Settings {}) { app => let _ = app.check_for_updates("1.2.0", true) }
         assert Recording.posted() == [.Update(.Checking), .Update(.UpToDate), .Update(.Idle)]
         assert std.sys.Clock.now() == 6_000_000_000
     }
@@ -118,15 +118,80 @@ test "a manual check that finds nothing says so for six seconds" {
 
 test "an automatic check stays quiet unless there is a new version" {
     provide { Recorder, std.sys.Clock.Test, http.Client.Stub(canned(0, "")) } {
-        with_app(Settings {}) { app => app.check_for_updates("1.2.0", false) }
+        with_app(Settings {}) { app => let _ = app.check_for_updates("1.2.0", false) }
         assert Recording.posted().is_empty()
     }
 }
 
 test "a new version is announced and stays" {
     provide { Recorder, std.sys.Clock.Test, http.Client.Stub(canned(200, RELEASE)) } {
-        with_app(Settings {}) { app => app.check_for_updates("1.0.0", true) }
+        with_app(Settings {}) { app => let _ = app.check_for_updates("1.0.0", true) }
         assert Recording.posted() == [.Update(.Checking), .Update(.Available("v1.2.0"))]
         assert std.sys.Clock.now() == 0
     }
+}
+
+fn hello_release() -> Release {
+    Release { tag: "v3.0.0", html_url: "", assets: [Asset { name: "wigglet-3.0.0-linux-amd64", ..hello() }] }
+}
+
+test "installing an update downloads it, replaces the program and restarts" {
+    provide { Recorder, FakeInstaller(.None), http.Client.Stub(canned(200, "hello")) } {
+        with_app(Settings {}) { app => assert app.install_update(hello_release(), "1.0.0") }
+        assert Recording.posted() == [
+            .Update(.Downloading { tag: "v3.0.0", percent: 0 })
+            .Update(.Downloading { tag: "v3.0.0", percent: 100 })
+            .Update(.Installing("v3.0.0"))
+            .Restart("/new/hello")
+        ]
+    }
+}
+
+test "an update that fails leads to the download page" {
+    provide { Recorder, FakeInstaller(.Some(.Failed)), http.Client.Stub(canned(200, "hello")) } {
+        with_app(Settings {}) { app => assert !app.install_update(hello_release(), "1.0.0") }
+        assert last_posted() == .Update(.InstallFailed("v3.0.0"))
+    }
+}
+
+test "damaged downloads are never installed" {
+    provide { Recorder, FakeInstaller(.None), http.Client.Stub(canned(200, "hellO")) } {
+        with_app(Settings {}) { app => assert !app.install_update(hello_release(), "1.0.0") }
+        for change in Recording.posted() { assert change != .Update(.Installing("v3.0.0")) }
+        assert last_posted() == .Update(.InstallFailed("v3.0.0"))
+    }
+}
+
+test "refusing the password offers the update again" {
+    provide { Recorder, FakeInstaller(.Some(.Cancelled)), http.Client.Stub(canned(200, "hello")) } {
+        with_app(Settings {}) { app => assert !app.install_update(hello_release(), "1.0.0") }
+        assert last_posted() == .Update(.Available("v3.0.0"))
+    }
+}
+
+test "nothing is installed after quitting" {
+    provide { Recorder, FakeInstaller(.None), http.Client.Stub(canned(200, "hello")) } {
+        with_app(Settings {}) { app =>
+            app.stop()
+            assert !app.install_update(hello_release(), "1.0.0")
+        }
+        for change in Recording.posted() { assert !(change is .Restart(_)) }
+    }
+}
+
+test "--on starts the jiggler without changing the settings" {
+    provide { Recorder } {
+        with_app(Settings {}) { app =>
+            app.turn_on_at_start()
+            app.start()
+            assert app.control.state.is_enabled()
+            assert !app.settings().start_enabled
+        }
+        assert Recording.posted() == [.Enabled(true)]
+    }
+}
+
+fn last_posted() -> UiChange needs { Recording } {
+    let posted = Recording.posted()
+    posted[posted.len() - 1].clone()
 }

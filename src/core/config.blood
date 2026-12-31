@@ -18,6 +18,7 @@ pub const MENU_CHECK_UPDATES: str = "Check for Updates..."
 pub const MENU_SETTINGS: str = "Settings..."
 pub const STATUS_CHECK_FAILED: str = "Update check failed"
 pub const STATUS_CHECKING: str = "Checking for updates..."
+pub const STATUS_INSTALL_FAILED: str = "Update failed"
 pub const STATUS_UP_TO_DATE: str = "You're up to date"
 pub const SETTINGS_TITLE: str = "Wigglet Settings"
 pub const SETTINGS_GROUP_JIGGLER: str = "Jiggler"
@@ -29,6 +30,7 @@ pub const SETTINGS_HOTKEY: str = "Shortcut"
 pub const SETTINGS_CHECK_UPDATES: str = "Check for updates automatically"
 pub const SETTINGS_CHECK_INTERVAL: str = "Check every"
 pub const SETTINGS_CHECK_NOW: str = "Check Now"
+pub const SETTINGS_INSTALL_NOW: str = "Install Now"
 pub const SETTINGS_AUTOSTART: str = "Start at login"
 pub const SETTINGS_START_ENABLED: str = "Start enabled"
 pub const SETTINGS_AUTOSTART_PENDING: str = "Start at login (allow it in System Settings > Login Items)"
@@ -45,6 +47,7 @@ Usage: wigglet [options]
 Options:
   --interval <ms>   Scheduler tick interval (default 100)
   --amplitude <px>  Cursor jitter amplitude in pixels (default 5)
+  --on              Start with Keep Awake on, whatever the settings say
   --toggle          Turn the running Wigglet on or off, for a desktop shortcut
   --doctor          Show how Wigglet works on this desktop, for bug reports
   -v, --version     Show version and exit
@@ -55,10 +58,18 @@ Options:
 /// The longest release tag, in bytes, that labels still name.
 const MAX_TAG_LEN: u64 = 40
 
-/// "Download v1.2.3..." for the update row of the menu.
-pub fn download_label(tag: str) -> str {
-    if tag.len() > MAX_TAG_LEN { "Download the new version..." } else { "Download $tag..." }
-}
+/// What labels call the release `tag`.
+fn release_name(tag: str) -> str { if tag.len() > MAX_TAG_LEN { "the new version" } else { tag.clone() } }
+
+/// "Install v1.2.3 and Restart" for the update row of the menu.
+pub fn install_label(tag: str) -> str { "Install ${release_name(tag)} and Restart" }
+
+/// The update row after an update failed; it opens the download page.
+pub fn install_failed_label(tag: str) -> str { "Update failed. Download ${release_name(tag)}..." }
+
+pub fn downloading_status(tag: str, percent: u64) -> str { "Downloading ${release_name(tag)} ($percent%)..." }
+
+pub fn installing_status(tag: str) -> str { "Installing ${release_name(tag)}..." }
 
 /// "New version v1.2.3 available" for the settings window.
 pub fn new_version_status(tag: str) -> str {
@@ -73,6 +84,8 @@ pub struct Options {
     /// override it.
     pub interval_explicit: bool = false
     pub amplitude_explicit: bool = false
+    /// Keep the computer awake from the start, for this run only.
+    pub on: bool = false
     /// Ask the running copy to toggle instead of starting one.
     pub toggle: bool = false
     /// Print a diagnosis instead of starting.
@@ -92,6 +105,8 @@ pub fn parse_args(args: [str]) -> Options fails { ParseError } {
             fail .HelpRequested
         } else if arg == "-v" || arg == "--version" {
             fail .VersionRequested
+        } else if arg == "--on" {
+            opts.on = true
         } else if arg == "--toggle" {
             opts.toggle = true
         } else if arg == "--doctor" {

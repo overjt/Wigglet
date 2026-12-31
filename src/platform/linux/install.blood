@@ -1,0 +1,83 @@
+/// Installs updates on Linux: through the package manager that installed this copy, or by replacing
+/// the AppImage or the bare executable.
+namespace wigglet.linux
+
+/// Where the packages put the program.
+const PACKAGED_PROGRAM: str = "/usr/bin/wigglet"
+/// `pkexec` when the user closes the password dialog.
+const PKEXEC_DISMISSED: u8 = 126
+
+/// Replaces the copy that runs from `program`, which is the AppImage itself if `is_appimage`.
+layer PackageInstaller(program: str, is_appimage: bool): wigglet.Installer needs { std.sys.Fs, std.sys.Process } {
+    fn package() -> Option<wigglet.Package> {
+        let .Some(machine) = this_machine() else { return .None }
+        .Some(wigglet.Package { kind: if is_appimage { .AppImage } else { installed_kind(program) }, machine })
+    }
+    fn install(package: wigglet.Package, bytes: [u8]) -> str fails { wigglet.InstallError } {
+        if package.kind is .Deb | .Rpm | .Pacman {
+            install_package(package.kind, bytes)?
+        } else if (try wigglet.replace_program(program, bytes)).is_err() {
+            fail .Failed
+        }
+        program.clone()
+    }
+    fn tidy() {}
+}
+
+fn this_machine() -> Option<wigglet.Machine> needs { std.sys.Process } {
+    let ask = std.sys.command("uname")
+    ask.args.push("-m")
+    let ran = try std.sys.Process.run_status(ask)
+    let .Ok(output) = ran else { return .None }
+    match output.stdout.trim() {
+        "x86_64" => .Some(.X64)
+        "aarch64" => .Some(.Arm64)
+        _ => .None
+    }
+}
+
+/// Asks the package managers whose `program` is. More than one of them may be there.
+fn installed_kind(program: str) -> wigglet.PackageKind needs { std.sys.Process } {
+    if program != PACKAGED_PROGRAM { return .LinuxExecutable }
+    if wigglet.run_tool("dpkg-query", ["-S", program.clone()]) == .Some(0) { return .Deb }
+    if wigglet.run_tool("rpm", ["-qf", program.clone()]) == .Some(0) { return .Rpm }
+    if wigglet.run_tool("pacman", ["-Qo", program.clone()]) == .Some(0) { return .Pacman }
+    .LinuxExecutable
+}
+
+/// Installing a package takes an administrator, so the desktop asks for the password.
+fn install_package(kind: wigglet.PackageKind, bytes: [u8]) needs { std.sys.Fs, std.sys.Process } fails { wigglet.InstallError } {
+    let made = try wigglet.make_update_dir("/var/tmp")
+    let .Ok(dir) = made else { fail .Failed }
+    defer wigglet.remove_update_dir(dir)
+    let file = "$dir/${package_file(kind)}"
+    if (try std.sys.Fs.write_atomic(file, bytes)).is_err() { fail .Failed }
+    let has_zypper = std.sys.Fs.exists("/usr/bin/zypper") ?? false
+    match wigglet.run_tool("pkexec", install_command(kind, file, has_zypper)) {
+        .Some(0) => {}
+        .Some(PKEXEC_DISMISSED) => fail .Cancelled
+        _ => fail .Failed
+    }
+}
+
+/// The package managers go by the extension.
+fn package_file(kind: wigglet.PackageKind) -> str {
+    match kind {
+        .Deb => "wigglet.deb"
+        .Rpm => "wigglet.rpm"
+        _ => "wigglet.pkg.tar.zst"
+    }
+}
+
+/// The command that installs the package in `file` without asking anything.
+fn install_command(kind: wigglet.PackageKind, file: str, has_zypper: bool) -> Vec<str> {
+    match kind {
+        .Deb => ["apt-get", "install", "-y", file.clone()]
+        .Rpm => if has_zypper {
+            ["zypper", "--non-interactive", "install", "--allow-unsigned-rpm", file.clone()]
+        } else {
+            ["dnf", "install", "-y", file.clone()]
+        }
+        _ => ["pacman", "-U", "--noconfirm", file.clone()]
+    }
+}

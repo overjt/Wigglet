@@ -1,0 +1,85 @@
+/// What the installers of the back ends share: replacing a program that is running, and starting
+/// the new one once the old one is gone.
+namespace wigglet
+
+/// Owner and nobody else.
+const PRIVATE_DIR_MODE: u32 = 0o700
+const PROGRAM_MODE: u32 = 0o755
+
+/// Writes `bytes` over the executable at `path`, whole or not at all. A running program keeps the
+/// file it was started from; Windows lets that be renamed but not replaced, so there it stays as
+/// [[old_program]].
+pub fn replace_program(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fresh = "$path.new"
+    // Left behind if an earlier update was interrupted.
+    let _ = (try std.sys.Fs.remove(fresh)).is_ok()
+    write_program(fresh, bytes)?
+    errdefer { let _ = (try std.sys.Fs.remove(fresh)).is_ok() }
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.rename(fresh, path)?
+        return
+    }
+    let old = old_program(path)
+    let _ = (try std.sys.Fs.remove(old)).is_ok()
+    swap_in(fresh, path, old)?
+}
+
+/// Moves `path` to `old` and `fresh` to `path`; if the second fails, undoes the first.
+pub fn swap_in(fresh: str, path: str, old: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(path, old)?
+    errdefer { let _ = (try std.sys.Fs.rename(old, path)).is_ok() }
+    std.sys.Fs.rename(fresh, path)?
+}
+
+pub fn old_program(path: str) -> str { "$path.old" }
+
+fn write_program(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PROGRAM_MODE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// Creates a directory in `parent` that only the user can look into.
+pub fn make_update_dir(parent: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = "$parent/.wigglet-update-${std.sys.Process.pid()}"
+    std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR_MODE)?
+    dir
+}
+
+pub fn remove_update_dir(dir: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+
+/// Runs `program` and waits for it; its exit code, or `.None` if it did not run to its end.
+pub fn run_tool(program: str, args: [str]) -> Option<u8> needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    for a in args { command.args.push(a.clone()) }
+    command.stdout = .Null
+    command.stderr = .Null
+    let ran = try std.sys.Process.run_status(command)
+    if ran is .Ok(output) { if output.status is .Code(code) { return .Some(code) } }
+    .None
+}
+
+/// Waits up to 30 seconds for process `$1` in the background, then runs the other arguments. An
+/// AppImage changes the environment for its own programs; the new one starts with the old values.
+const START_AFTER: str = """
+pid=$$1; shift
+if [ -n "$${WIGGLET_HOST_PATH:-}" ]; then
+    PATH=$$WIGGLET_HOST_PATH; XDG_DATA_DIRS=$$WIGGLET_HOST_XDG_DATA_DIRS
+    [ -n "$$XDG_DATA_DIRS" ] || unset XDG_DATA_DIRS
+    unset WIGGLET_HOST_PATH WIGGLET_HOST_XDG_DATA_DIRS APPDIR APPIMAGE ARGV0 OWD
+fi
+{
+    n=0
+    while kill -0 "$$pid" 2>/dev/null && [ $$n -lt 300 ]; do sleep 0.1; n=$$((n + 1)); done
+    exec "$$@"
+} </dev/null >/dev/null 2>&1 &
+"""
+
+/// Starts `command` as soon as this process has ended, on macOS and Linux. Before that the new copy
+/// would find the old one running and leave.
+pub fn start_after_exit(command: [str]) needs { std.sys.Process } {
+    let args: Vec<str> = ["-c", START_AFTER.clone(), "wigglet", "${std.sys.Process.pid()}"]
+    for a in command { args.push(a.clone()) }
+    let _ = run_tool("/bin/sh", args)
+}

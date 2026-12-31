@@ -1,0 +1,58 @@
+/// Installs updates on macOS: the application in the disk image takes the place of this bundle.
+namespace wigglet.macos
+
+/// The bundle that `program` is the executable of.
+fn bundle_of(program: str) -> Option<str> {
+    let found = try program.find(".app/Contents/MacOS/")
+    if found is .Ok(at) { .Some(program[..at + 4].clone()) } else { .None }
+}
+
+/// Replaces the copy whose executable is `program`.
+layer BundleInstaller(program: str): wigglet.Installer needs { std.sys.Fs, std.sys.Process } {
+    fn package() -> Option<wigglet.Package> {
+        let kind: wigglet.PackageKind = if bundle_of(program) is .Some(_) { .MacBundle } else { .MacExecutable }
+        .Some(wigglet.Package { kind, machine: .Arm64 })
+    }
+    fn install(_package: wigglet.Package, bytes: [u8]) -> str fails { wigglet.InstallError } {
+        let done = if bundle_of(program) is .Some(bundle) {
+            replace_bundle(bundle, bytes) ?? false
+        } else {
+            (try wigglet.replace_program(program, bytes)).is_ok()
+        }
+        if !done { fail .Failed }
+        bundle_of(program) ?? program.clone()
+    }
+    fn tidy() {}
+}
+
+/// Works beside `bundle`, so that moving the new one there is a rename. Without the right to write
+/// there this fails before it changes anything.
+fn replace_bundle(bundle: str, image: [u8]) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = wigglet.make_update_dir(std.path.parent_view(bundle) ?? "/")?
+    defer wigglet.remove_update_dir(dir)
+    let file = "$dir/update.dmg"
+    let fresh = "$dir/Wigglet.app"
+    std.sys.Fs.write_atomic(file, image)?
+    if !copy_from_image(file, "$dir/volume", fresh) { return false }
+    if wigglet.run_tool("/usr/bin/codesign", ["--verify", "--strict", fresh.clone()]) != .Some(0) { return false }
+    wigglet.swap_in(fresh, bundle, "$dir/previous.app")?
+    true
+}
+
+fn copy_from_image(file: str, volume: str, to: str) -> bool needs { std.sys.Process } {
+    let attach = ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", volume.clone(), file.clone()]
+    if wigglet.run_tool("/usr/bin/hdiutil", attach) != .Some(0) { return false }
+    let copied = wigglet.run_tool("/usr/bin/ditto", ["$volume/Wigglet.app", to.clone()]) == .Some(0)
+    let _ = wigglet.run_tool("/usr/bin/hdiutil", ["detach", "-force", volume.clone()])
+    copied
+}
+
+/// Starts the updated `program`, a bundle or an executable, once this process has ended.
+fn start_updated(program: str, enabled: bool) needs { std.sys.Process } {
+    let command: Vec<str> = if program.ends_with(".app") { ["/usr/bin/open", program.clone()] } else { [program.clone()] }
+    if enabled {
+        if program.ends_with(".app") { command.push("--args") }
+        command.push("--on")
+    }
+    wigglet.start_after_exit(command)
+}

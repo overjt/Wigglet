@@ -1,0 +1,12 @@
+/// Installs updates on Windows, where the program is one file.
+namespace wigglet.windows
+
+/// Replaces the executable at `program`.
+layer ExecutableInstaller(program: str): wigglet.Installer needs { std.sys.Fs } {
+    fn package() -> Option<wigglet.Package> { .Some(wigglet.Package { kind: .WindowsExecutable, machine: .X64 }) }
+    fn install(_package: wigglet.Package, bytes: [u8]) -> str fails { wigglet.InstallError } {
+        if (try wigglet.replace_program(program, bytes)).is_err() { fail .Failed }
+        program.clone()
+    }
+    fn tidy() { let _ = (try std.sys.Fs.remove(wigglet.old_program(program))).is_ok() }
+}
