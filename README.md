@@ -10,7 +10,7 @@ Wigglet is a lightweight mouse jiggler for macOS, Windows and Linux. It keeps yo
 - 🎯 System tray integration for easy access
 - ⌨️ Global keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere; you can change it)
 - ⚙️ Settings window (interval, amplitude, updates, autostart) with live apply
-- 🔔 Update checks against GitHub Releases, fully disableable
+- 🔔 One-click updates from GitHub Releases; the checks can be turned off
 - 🔄 Cross-platform support (Linux on X11 and Wayland, macOS, Windows)
 
 ## Installation
@@ -49,7 +49,7 @@ it at startup; grant it under **System Settings → Privacy & Security**:
 While the permission is missing, the menu shows "Allow Wigglet to move the
 pointer...".
 
-Up to version 2.1.0 releases are ad-hoc signed, so macOS forgets the permission
+Up to version 2.2.0 releases are ad-hoc signed, so macOS forgets the permission
 with each update: remove Wigglet from the list and add it back. The same goes
 for your own builds, unless you sign them with a certificate of yours (see
 [Signing macOS builds](#signing-macos-builds)).
@@ -108,8 +108,8 @@ Once running, Wigglet appears in your system tray:
 - Starting Wigglet while it is running opens the settings of the running copy
 - "Settings..." opens the settings window (see below)
 - "Check for Updates..." queries GitHub Releases immediately; if a newer
-  version exists, the row changes to "Download vX.Y.Z..." and opens the
-  download page when clicked
+  version exists, the row changes to "Install vX.Y.Z and Restart", which
+  downloads and installs it and starts the new version
 - Click "Quit" in the menu to exit the application
 
 ## Settings
@@ -123,7 +123,7 @@ changes apply immediately and persist to a JSON file:
 | Jitter amplitude | Maximum pixel offset per move (1–50 px) |
 | Check for updates automatically | Enables/disables all automatic update checks |
 | Check every | Hours between automatic checks (6/12/24/48) |
-| Check Now | Immediate manual check (works even when automatic checks are off) |
+| Check Now | Immediate manual check (works even when automatic checks are off); becomes "Install Now" when there is a new version |
 | Start at login | OS login item (SMAppService / registry Run key / `~/.config/autostart`) |
 | Start enabled | Whether jiggling is active right after launch |
 | Shortcut | The keys that turn jiggling on and off |
@@ -139,13 +139,24 @@ for that single run. A missing or corrupt settings file falls back to
 defaults, so a bad hand-edit can never break startup; the corrupt file is kept
 as `settings.corrupt.json`.
 
-### Update checks
+### Updates
 
 Wigglet checks `https://api.github.com/repos/overjt/Wigglet/releases/latest`
 once at startup (after a short delay) and then periodically, comparing the
-latest release tag against the running version. Nothing is ever downloaded
-or installed automatically — a newer release only surfaces a menu row that
-opens the releases page in your browser.
+latest release tag against the running version. A newer release only changes
+the menu row; nothing is downloaded until you click "Install vX.Y.Z and
+Restart" there, or "Install Now" in the settings. Wigglet then downloads the
+file for your kind of installation, compares its SHA-256 digest with the one
+GitHub publishes, replaces itself and starts again, with Keep Awake as it was:
+
+| Installed from | What the update does |
+| --- | --- |
+| DMG (macOS) | Replaces `Wigglet.app` where it is |
+| `.exe` (Windows), AppImage, bare executables | Replaces the file and keeps its name |
+| `.deb`, `.rpm`, Arch package | Installs the new package with `apt-get`, `dnf`, `zypper` or `pacman`; the desktop asks for the administrator password through `pkexec` |
+
+If that does not work, for example because you may not write to the folder,
+the old version stays and the row opens the download page instead.
 
 To disable all automatic checks, untick "Check for updates automatically" in
 the settings window (or set `"check_updates": false` in the settings file).

@@ -41,6 +41,7 @@ Package {
             "g_unix_fd_add"
             "gtk_box_new"
             "gtk_button_new_with_label"
+            "gtk_button_set_label"
             "gtk_check_button_new_with_label"
             "gtk_check_menu_item_new_with_label"
             "gtk_check_menu_item_set_active"

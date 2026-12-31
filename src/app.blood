@@ -27,6 +27,10 @@ pub struct App {
     priv wired: std.sync.Atomic<bool>
     /// Set by "Check for Updates" and "Check Now", consumed by the update thread.
     priv manual_check: std.sync.Atomic<bool>
+    /// Set by "Install ... and Restart", consumed by the update thread.
+    priv install_wanted: std.sync.Atomic<bool>
+    /// Whether to start jiggling even if the settings do not say so.
+    priv start_on: std.sync.Atomic<bool>
     priv ticker_stopped: std.sync.WaitFlag
     priv settings: SettingsCell
     priv settings_dir: Option<str>
@@ -43,6 +47,8 @@ pub fn App.new(settings: Settings, move settings_dir: Option<str>) -> App {
         running: std.sync.Atomic.new<bool>(true)
         wired: std.sync.Atomic.new<bool>(false)
         manual_check: std.sync.Atomic.new<bool>(false)
+        install_wanted: std.sync.Atomic.new<bool>(false)
+        start_on: std.sync.Atomic.new<bool>(false)
         ticker_stopped: std.sync.WaitFlag.new()
         settings: SettingsCell.new(settings)
         settings_dir: move settings_dir
@@ -51,10 +57,13 @@ pub fn App.new(settings: Settings, move settings_dir: Option<str>) -> App {
     }
 }
 
+/// Makes [[App.start]] turn the jiggler on whatever the settings say.
+pub fn App.turn_on_at_start(a: App) { a.start_on.store(true, .SeqCst) }
+
 /// Completes startup: the hotkey works from here on, and the jiggler starts if the settings say so.
 pub fn App.start(a: App) needs { MainThread } {
     a.wired.store(true, .SeqCst)
-    if a.settings().start_enabled {
+    if a.start_on.load(.SeqCst) || a.settings().start_enabled {
         a.control.state.set_enabled(true)
         MainThread.post(.Enabled(true))
     }
@@ -95,6 +104,18 @@ pub fn App.toggle(a: App) needs { MainThread } {
 }
 
 pub fn App.request_update_check(a: App) { a.manual_check.store(true, .SeqCst) }
+
+/// Downloads and installs the version that was announced, then restarts.
+pub fn App.request_install(a: App) { a.install_wanted.store(true, .SeqCst) }
+
+/// The button of the settings window, which says [[update_button]] of `shown`.
+pub fn App.press_update_button(a: App, shown: UpdateState) {
+    match shown {
+        .Available(_) => a.request_install()
+        .Checking | .Downloading { .. } | .Installing(_) => {}
+        _ => a.request_update_check()
+    }
+}
 
 /// Tells every loop to end.
 pub fn App.stop(a: App) {
@@ -165,45 +186,88 @@ pub fn App.run_ticker(a: App, seed: u64) needs { MouseMover, MainThread, std.sys
     a.ticker_stopped.notify_all()
 }
 
-/// Checks for updates after a short delay, then at the configured interval and on demand, until
-/// [[App.stop]].
-pub fn App.run_updates(a: App, version: str) needs { http.Client, MainThread, std.sys.Clock } {
+/// Checks for updates after a short delay, then at the configured interval and on demand, and
+/// installs one when asked, until that succeeds or [[App.stop]].
+pub fn App.run_updates(a: App, version: str) needs { http.Client, Installer, MainThread, std.sys.Clock } {
     let waited: u64 = 0
     while waited < UPDATE_STARTUP_DELAY_MS && a.is_running() {
         sleep_ms(UPDATE_WAIT_SLICE_MS)
         waited += UPDATE_WAIT_SLICE_MS
     }
+    Installer.tidy()
+    let found: Option<Release> = .None
     while a.is_running() {
-        let manual = a.manual_check.swap(false, .SeqCst)
-        let s = a.settings()
-        if manual || s.check_updates { a.check_for_updates(version, manual) }
-        a.wait_for_manual_check(s.check_interval_hours.to_u64() * MS_PER_HOUR)
+        if a.install_wanted.swap(false, .SeqCst) {
+            if found is .Some(release) { if a.install_update(release, version) { return } }
+        } else {
+            let manual = a.manual_check.swap(false, .SeqCst)
+            if manual || a.settings().check_updates {
+                if a.check_for_updates(version, manual) is .Some(release) { found = .Some(release) }
+            }
+        }
+        a.wait_for_request(a.settings().check_interval_hours.to_u64() * MS_PER_HOUR)
     }
 }
 
-/// Sleeps for `ms`, less if the user asks for a check or the application stops.
-fn App.wait_for_manual_check(a: App, ms: u64) needs { std.sys.Clock } {
+/// Sleeps for `ms`, less if the user asks for something or the application stops.
+fn App.wait_for_request(a: App, ms: u64) needs { std.sys.Clock } {
     let slept: u64 = 0
     while slept < ms && a.is_running() {
         sleep_ms(UPDATE_WAIT_SLICE_MS)
         slept += UPDATE_WAIT_SLICE_MS
-        if a.manual_check.load(.SeqCst) { return }
+        if a.manual_check.load(.SeqCst) || a.install_wanted.load(.SeqCst) { return }
     }
 }
 
-/// Performs one check and shows its outcome. A new version stays in the menu until the
-/// application restarts; everything else is shown only for a manual check, and only for a while.
-fn App.check_for_updates(a: App, version: str, manual: bool) needs { http.Client, MainThread, std.sys.Clock } {
+/// Performs one check, shows its outcome and returns the new version, if any. A new version stays
+/// in the menu until the application restarts; everything else is shown only for a manual check,
+/// and only for a while.
+fn App.check_for_updates(a: App, version: str, manual: bool) -> Option<Release> needs { http.Client, MainThread, std.sys.Clock } {
     if manual { MainThread.post(.Update(.Checking)) }
     let result = try fetch_latest_release(version)
     if result is .Ok(.UpdateAvailable(release)) {
         MainThread.post(.Update(.Available(release.tag.clone())))
-        return
+        return .Some(release.clone())
     }
-    if !manual { return }
+    if !manual { return .None }
     MainThread.post(.Update(if result.is_ok() { .UpToDate } else { .Failed }))
-    a.wait_for_manual_check(TRANSIENT_NOTICE_MS)
+    a.wait_for_request(TRANSIENT_NOTICE_MS)
     MainThread.post(.Update(.Idle))
+    .None
+}
+
+/// Downloads `release`, puts it in place of this copy and asks the interface to restart; false if
+/// that did not work, which the menu then says.
+fn App.install_update(a: App, release: Release, version: str) -> bool needs { http.Client, Installer, MainThread } {
+    let tag = release.tag.clone()
+    let shown: u64 = 0
+    MainThread.post(.Update(.Downloading { tag: tag.clone(), percent: 0 }))
+    let result = try {
+        let .Some(package) = Installer.package() else { fail InstallError.Failed }
+        let .Some(asset) = release.asset_for(package) else { fail InstallError.Failed }
+        let bytes = try {
+            download(asset, version) { percent =>
+                if percent != shown {
+                    shown = percent
+                    MainThread.post(.Update(.Downloading { tag: tag.clone(), percent }))
+                }
+                a.is_running()
+            }?
+        } catch { _ => fail InstallError.Failed }
+        // Nothing may change after the user quit.
+        if !a.is_running() { return false }
+        MainThread.post(.Update(.Installing(tag.clone())))
+        Installer.install(package, bytes)?
+    }
+    match result {
+        .Ok(program) => {
+            MainThread.post(.Restart(program.clone()))
+            return true
+        }
+        .Err(.Cancelled) => MainThread.post(.Update(.Available(tag.clone())))
+        .Err(.Failed) => MainThread.post(.Update(.InstallFailed(tag.clone())))
+    }
+    false
 }
 
 /// Why a back end could not start.
@@ -228,7 +292,7 @@ pub enum StartupError {
 /// once all of them have ended. `socket` is where to listen for [[Command]]s, if anywhere.
 pub fn App.run(a: App, seed: u64, socket: Option<str>, event_loop: () -> ())
     needs {
-        MouseMover, MainThread, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks
+        MouseMover, MainThread, Installer, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks
     } {
     scope {
         let ticker = fork { a.run_ticker(seed) }

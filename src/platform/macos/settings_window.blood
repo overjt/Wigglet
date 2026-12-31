@@ -29,6 +29,7 @@ struct SettingsWindow {
     amplitude_value: Obj
     check_updates: Obj
     check_hours: Obj
+    update_button: Obj
     status: Obj
     autostart: Obj
     start_enabled: Obj
@@ -94,8 +95,9 @@ fn fill_stack(stack: Obj, handler: Obj, window: Obj) -> SettingsWindow needs { R
     let check_updates = add_checkbox(stack, handler, wigglet.config.SETTINGS_CHECK_UPDATES)
     let check_hours = add_labelled(stack, wigglet.config.SETTINGS_CHECK_INTERVAL, new_popup(handler, c"controlChanged:", hours_labels()))
     let check_row = new_stack(HORIZONTAL, 8.0)
-    AppKit.add_arranged(check_row, AppKit.button(
-        AppKit.button_class(), ns(wigglet.config.SETTINGS_CHECK_NOW), handler, Runtime.selector(c"checkNowClicked:")))
+    let update_button = AppKit.button(
+        AppKit.button_class(), ns(wigglet.config.SETTINGS_CHECK_NOW), handler, Runtime.selector(c"checkNowClicked:"))
+    AppKit.add_arranged(check_row, update_button)
     let status = label("")
     AppKit.add_arranged(check_row, status)
     AppKit.add_arranged(stack, check_row)
@@ -120,7 +122,7 @@ fn fill_stack(stack: Obj, handler: Obj, window: Obj) -> SettingsWindow needs { R
     AppKit.add_arranged(stack, hotkey_row)
 
     SettingsWindow {
-        window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, status
+        window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, update_button, status
         autostart, start_enabled, autostart_supported, hotkey_modifiers, hotkey_key
     }
 }
@@ -201,6 +203,11 @@ fn SettingsWindow.show(w: SettingsWindow, s: wigglet.Settings) needs { Runtime, 
     w.show_values(s.interval_ms, s.amplitude_px)
     AppKit.activate(AppKit.application(AppKit.application_class()), true)
     AppKit.show_window(w.window, .None)
+}
+
+fn SettingsWindow.show_update(w: SettingsWindow, update: wigglet.UpdateState) needs { Foundation, AppKit } {
+    AppKit.set_title(w.update_button, ns(wigglet.update_button(update)))
+    AppKit.set_text(w.status, ns(wigglet.update_status(update)))
 }
 
 /// Shows the state of the login item, which the user can also change in System Settings.
@@ -310,5 +317,9 @@ fn hotkey_changed(this: Obj, _sel: Sel, _sender: Option<Obj>) {
 @target(os: "macos")
 @c_fn("wigglet_check_now")
 fn check_now(this: Obj, _sel: Sel, _sender: Option<Obj>) {
-    provide { Runtime } { with_app<()>(context_of(this)) { app => app.request_update_check() } }
+    provide { Runtime } {
+        let ui = context_of(this)
+        let shown = current_status(ui).update
+        with_app<()>(ui) { app => app.press_update_button(shown) }
+    }
 }

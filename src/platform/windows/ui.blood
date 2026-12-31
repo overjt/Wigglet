@@ -68,6 +68,8 @@ linear struct Ui {
     /// What Explorer broadcasts when it starts again, having forgotten every icon.
     taskbar_created: u32
     settings: Option<SettingsWindow> = .None
+    /// The updated program, to start once this one no longer answers other copies.
+    restart: Option<str> = .None
 }
 
 fn with_app<R>(ui: u64, act: wigglet.App -> R) -> R {
@@ -99,6 +101,10 @@ layer MessageQueue(window: Handle): wigglet.MainThread needs { Win32 } {
 
 fn receive_change(ui: u64, move change: wigglet.UiChange) needs { Win32, SettingsCallbacks } {
     match change {
+        .Restart(program) => {
+            std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.restart = .Some(program.clone()) }
+            perform(ui, .Quit)
+        }
         .Run(.Toggle) => toggle(ui)
         .Run(.ShowSettings) => show_settings(ui)
         _ => {
@@ -112,7 +118,7 @@ fn receive_change(ui: u64, move change: wigglet.UiChange) needs { Win32, Setting
 fn show_status(ui: u64) needs { Win32 } {
     let status = current_status(ui)
     let _ = Win32.notify_icon(NIM_MODIFY, current_tray(ui).icon_data(status))
-    if settings_window(ui) is .Some(w) { w.set_text(ID_STATUS, wigglet.update_status(status.update)) }
+    if settings_window(ui) is .Some(w) { w.show_update(status.update) }
 }
 
 /// The notification-area icon for `s`.
@@ -170,6 +176,7 @@ fn perform(ui: u64, action: wigglet.MenuAction) needs { Win32, SettingsCallbacks
         .FixHotkey | .OpenSettings => show_settings(ui)
         .Toggle => toggle(ui)
         .CheckForUpdates => with_app<()>(ui) { app => app.request_update_check() }
+        .InstallUpdate => with_app<()>(ui) { app => app.request_install() }
         .OpenRelease => { let _ = Win32.shell_execute(0, wide("open"), wide(wigglet.RELEASES_PAGE_URL), 0, 0, SW_SHOWNORMAL) }
         .Quit => {
             with_app<()>(ui) { app => app.quit() }
@@ -221,7 +228,7 @@ fn show_settings(ui: u64) needs { Win32, SettingsCallbacks } {
     }
     let .Some(w) = settings_window(ui) else { return }
     w.show(with_app<wigglet.Settings>(ui) { app => app.settings() })
-    w.set_text(ID_STATUS, wigglet.update_status(current_status(ui).update))
+    w.show_update(current_status(ui).update)
 }
 
 @target(os: "windows")
@@ -306,7 +313,7 @@ pub fn show_error(text: str) needs { Win32 } {
 
 /// Shows the tray icon and runs `app` until the user quits.
 pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64)
-    needs { System, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { wigglet.StartupError } {
+    needs { System, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { wigglet.StartupError } {
     // Before the first window, or Windows stretches everything on dense displays.
     let _ = Win32.set_dpi_awareness(DPI_SYSTEM_AWARE)
     let tray = create_tray()?
@@ -324,14 +331,20 @@ pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64)
     // Fails at login while the taskbar does not exist yet; it announces itself once it does.
     let _ = Win32.notify_icon(NIM_ADD, tray.icon_data(current_status(ui)))
     bind_hotkey(ui)
-    provide { Mouse, MessageQueue(tray.window) } {
+    // Without a path updates fail, and the menu leads to the download page.
+    let program = std.sys.Process.self_path() ?? ""
+    provide { Mouse, MessageQueue(tray.window), ExecutableInstaller(program) } {
         // Other copies send a message instead of using a socket.
         std.sync.Shared.with(app) { a => a.run(seed, .None) { run_message_loop() } }
     }
-    let Ui { app: shared, tray: last, .. } = std.hot.box_into_inner<Ui>(ui)
+    let Ui { app: shared, tray: last, restart, status: final, .. } = std.hot.box_into_inner<Ui>(ui)
     let _ = Win32.destroy_icon(last.icon_on)
     let _ = Win32.destroy_icon(last.icon_off)
     std.sync.Shared.release(move shared)
+    if restart is .Some(updated) {
+        let parameters: Vec<u16> = wide(if final.enabled { "--on" } else { "" })
+        let _ = Win32.shell_execute_with(0, wide("open"), wide(updated), parameters, 0, SW_SHOWNORMAL)
+    }
 }
 
 /// Dispatches messages until `WM_QUIT`.

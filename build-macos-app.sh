@@ -102,12 +102,24 @@ if [ -n "${WIGGLET_SIGN_P12:-}" ]; then
     SIGN_DIR="$(mktemp -d)"
     KEYCHAIN="${SIGN_DIR}/signing.keychain-db"
     KEYCHAIN_PASSWORD="$(/usr/bin/openssl rand -hex 24)"
-    trap 'security delete-keychain "${KEYCHAIN}" 2> /dev/null || true; rm -rf "${SIGN_DIR}"' EXIT
+    # macOS 15's codesign finds the key only in a keychain of the search list, so the list includes
+    # this one until the script ends.
+    SEARCH_LIST=()
+    while IFS= read -r LISTED; do
+        SEARCH_LIST+=("${LISTED}")
+    done < <(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')
+    clean_up_signing() {
+        security list-keychains -d user -s ${SEARCH_LIST[@]+"${SEARCH_LIST[@]}"} || true
+        security delete-keychain "${KEYCHAIN}" 2> /dev/null || true
+        rm -rf "${SIGN_DIR}"
+    }
+    trap clean_up_signing EXIT
     security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
     security import "${WIGGLET_SIGN_P12}" -k "${KEYCHAIN}" -P "${WIGGLET_SIGN_PASSWORD:-}" -T /usr/bin/codesign > /dev/null
     security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}" > /dev/null
     IDENTITY="$(security find-identity -p codesigning "${KEYCHAIN}" | awk '/^ *1\)/ { print $2; exit }')"
     [ -n "${IDENTITY}" ] || { echo "Error: ${WIGGLET_SIGN_P12} holds no code-signing certificate" >&2; exit 1; }
+    security list-keychains -d user -s "${KEYCHAIN}" ${SEARCH_LIST[@]+"${SEARCH_LIST[@]}"}
     codesign --force --keychain "${KEYCHAIN}" --sign "${IDENTITY}" "${APP_BUNDLE}"
 else
     codesign --force --sign - "${APP_BUNDLE}"

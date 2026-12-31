@@ -51,3 +51,13 @@ fn canned(status: u16, body: str) -> http.ClientStubConfig {
 fn within(p: Point, center: Point, r: i32) -> bool {
     p.x >= center.x - r && p.x <= center.x + r && p.y >= center.y - r && p.y <= center.y + r
 }
+
+/// Pretends to install, or fails with `error`. What it answers names the bytes it was given.
+layer FakeInstaller(error: Option<InstallError>): Installer {
+    fn package() -> Option<Package> { .Some(Package { kind: .LinuxExecutable, machine: .X64 }) }
+    fn install(_package: Package, bytes: [u8]) -> str fails { InstallError } {
+        if error is .Some(e) { fail e }
+        "/new/${std.text.from_utf8(bytes.to_vec()) ?? ""}"
+    }
+    fn tidy() {}
+}

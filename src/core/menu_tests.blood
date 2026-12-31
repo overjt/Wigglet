@@ -67,7 +67,18 @@ test "one row follows the update check" {
     assert row(Status { update: .Checking, ..status() }, .CheckForUpdates).enabled == false
     assert row(Status { update: .UpToDate, ..status() }, .CheckForUpdates).label == "You're up to date"
     assert row(Status { update: .Failed, ..status() }, .CheckForUpdates).label == "Update check failed"
-    assert row(Status { update: .Available("v1.2.0"), ..status() }, .OpenRelease).label == "Download v1.2.0..."
+    assert row(Status { update: .Available("v1.2.0"), ..status() }, .InstallUpdate).label == "Install v1.2.0 and Restart"
+    let busy = row(Status { update: .Downloading { tag: "v1.2.0", percent: 7 }, ..status() }, .InstallUpdate)
+    assert busy.label == "Downloading v1.2.0 (7%)..." && !busy.enabled
+    assert !row(Status { update: .Installing("v1.2.0"), ..status() }, .InstallUpdate).enabled
+    // Whoever cannot update from here still gets to the download.
+    assert row(Status { update: .InstallFailed("v1.2.0"), ..status() }, .OpenRelease).enabled
+}
+
+test "the settings button installs once there is something to install" {
+    assert update_button(.Idle) == "Check Now"
+    assert update_button(.Available("v1.2.0")) == "Install Now"
+    assert update_button(.InstallFailed("v1.2.0")) == "Check Now"
 }
 
 test "the tooltip tells on, off and on without effect apart" {

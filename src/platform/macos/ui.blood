@@ -84,8 +84,12 @@ layer MainQueue(ui: u64): wigglet.MainThread needs { Dispatch, MenuCallbacks } {
 @c_fn("wigglet_main_thread_message")
 fn main_thread_message(message: u64) {
     let Message { ui, change } = std.hot.box_into_inner<Message>(message)
-    provide { System, SettingsCallbacks } {
+    provide { std.sys.Host, System, SettingsCallbacks } {
         match change {
+            .Restart(program) => {
+                start_updated(program, current_status(ui).enabled)
+                perform(ui, .Quit)
+            }
             .Run(.Toggle) => toggle(ui)
             .Run(.ShowSettings) => show_settings(ui)
             _ => {
@@ -105,7 +109,7 @@ fn show_status(ui: u64) needs { Foundation, AppKit } {
     AppKit.set_tool_tip(bar.button, ns(wigglet.tooltip(status)))
     let rows = wigglet.menu_rows(status)
     for i in 0..rows.len() { show_row(bar.items[i], rows[i]) }
-    if settings_window(ui) is .Some(w) { AppKit.set_text(w.status, ns(wigglet.update_status(status.update))) }
+    if settings_window(ui) is .Some(w) { w.show_update(status.update) }
 }
 
 fn show_row(item: Obj, row: wigglet.MenuRow) needs { Foundation, AppKit } {
@@ -150,6 +154,7 @@ fn perform(ui: u64, action: wigglet.MenuAction) needs { System, SettingsCallback
         .FixHotkey | .OpenSettings => show_settings(ui)
         .Toggle => toggle(ui)
         .CheckForUpdates => with_app<()>(ui) { app => app.request_update_check() }
+        .InstallUpdate => with_app<()>(ui) { app => app.request_install() }
         .OpenRelease => open_page(wigglet.RELEASES_PAGE_URL)
         .Quit => {
             with_app<()>(ui) { app => app.quit() }
@@ -186,6 +191,7 @@ fn show_settings(ui: u64) needs { Runtime, Foundation, AppKit, SettingsCallbacks
         std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = built }
     }
     let .Some(window) = settings_window(ui) else { return }
+    window.show_update(current_status(ui).update)
     window.show(with_app<wigglet.Settings>(ui) { app => app.settings() })
 }
 
@@ -320,14 +326,16 @@ pub bundle System = { Runtime, Foundation, AppKit, Carbon, Dispatch, CoreGraphic
 /// Shows the menu bar item and runs `app` until the user quits. Quitting ends the process from
 /// inside the run loop, as AppKit applications do.
 pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64, socket: Option<str>)
-    needs { System, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { wigglet.StartupError } {
+    needs { System, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { wigglet.StartupError } {
     let pool = Runtime.push_pool()
     ask_for_accessibility()
     let ui = install_menu_bar(app)?
     install_hotkey_handler(ui)?
     bind_hotkey(ui)
     Runtime.pop_pool(pool)
-    provide { Mouse, MainQueue(ui) } {
+    // Without a path updates fail, and the menu leads to the download page.
+    let program = std.sys.Process.self_path() ?? ""
+    provide { Mouse, MainQueue(ui), BundleInstaller(program) } {
         std.sync.Shared.with(app) { a =>
             a.run(seed, socket) {
                 let ns_app = AppKit.application(AppKit.application_class())

@@ -1,0 +1,29 @@
+namespace wigglet
+
+test "replace_program swaps the file and cleans up" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wigglet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/wigglet"
+        std.sys.Fs.write_atomic(path, "old")?
+        // What an interrupted update leaves.
+        std.sys.Fs.write_atomic("$path.new", "half")?
+        replace_program(path, "new")?
+        assert std.sys.Fs.read_text(path)? == "new"
+        // Windows cannot delete a program that is running, so the old one stays until the next start.
+        let on_windows = std.os.target() is .Windows
+        assert on_windows || std.sys.Fs.stat(path)?.mode & 0o777 == 0o755
+        assert std.sys.Fs.list(tmp.path())?.len() == (if on_windows { 2 } else { 1 })
+    }
+}
+
+test "swap_in puts the old program back when the new one is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wigglet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/wigglet"
+        std.sys.Fs.write_atomic(path, "old")?
+        assert (try swap_in("$path.missing", path, "$path.old")).is_err()
+        assert std.sys.Fs.read_text(path)? == "old"
+    }
+}

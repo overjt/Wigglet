@@ -80,3 +80,57 @@ test "user agent names the release page only when it fits" {
     assert user_agent("1.2.3") == "Wigglet"
     assert user_agent("dev") == "Wigglet/dev (+https://github.com/overjt/Wigglet/releases/latest)"
 }
+
+/// The SHA-256 of "hello".
+const HELLO_DIGEST: str = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+
+fn hello() -> Asset { Asset { name: "hello", url: "https://example.com/hello", size: 5, digest: HELLO_DIGEST.clone() } }
+
+test "Release.parse keeps the files that can be checked" {
+    let body = """
+    {"assets": [
+        {"name": "hello", "size": 5, "uploader": {"id": 1}, "digest": "$HELLO_DIGEST", "browser_download_url": "https://example.com/hello"},
+        {"name": "old", "size": 5, "digest": null, "browser_download_url": "https://example.com/old"},
+        7
+    ], "tag_name": "v3.0.0"}
+    """
+    let .Some(release) = Release.parse(body) else { assert false; return }
+    assert release.tag == "v3.0.0"
+    assert release.assets == [hello()]
+}
+
+test "every way to install has its file in a release" {
+    // The files of v2.2.0.
+    let names = [
+        "wigglet-2.2.0-1-aarch64.pkg.tar.zst", "wigglet-2.2.0-1-x86_64.pkg.tar.zst"
+        "wigglet-2.2.0-1.aarch64.rpm", "wigglet-2.2.0-1.x86_64.rpm"
+        "Wigglet-2.2.0-aarch64.AppImage", "Wigglet-2.2.0-x86_64.AppImage"
+        "wigglet_2.2.0-1_amd64.deb", "wigglet_2.2.0-1_arm64.deb"
+        "wigglet-2.2.0-linux-amd64", "wigglet-2.2.0-linux-arm64"
+        "wigglet-2.2.0-darwin-arm64", "Wigglet-2.2.0-Installer.dmg", "wigglet-2.2.0-windows-amd64.exe"
+    ]
+    let release = Release { tag: "v2.2.0", html_url: "" }
+    for name in names { release.assets.push(Asset { name: name.clone(), ..hello() }) }
+    for kind in [PackageKind.LinuxExecutable, PackageKind.AppImage, PackageKind.Deb, PackageKind.Rpm, PackageKind.Pacman] {
+        for machine in [Machine.X64, Machine.Arm64] { assert release.asset_for(Package { kind, machine }) is .Some(_) }
+    }
+    assert release.asset_for(Package { kind: .MacBundle, machine: .Arm64 }) is .Some(_)
+    assert release.asset_for(Package { kind: .MacExecutable, machine: .Arm64 }) is .Some(_)
+    assert release.asset_for(Package { kind: .WindowsExecutable, machine: .X64 }) is .Some(_)
+    assert release.asset_for(Package { kind: .WindowsExecutable, machine: .Arm64 }) == .None
+}
+
+fn fetch(asset: Asset) -> Result<Vec<u8>, DownloadError> needs { http.Client } { try download(asset, "1.0.0") { _ => true } }
+
+test "download gives only the file the release describes" {
+    provide { http.Client.Stub(canned(200, "hello")) } {
+        assert fetch(hello()) == .Ok(std.bytes.of_str("hello"))
+        assert fetch(Asset { size: 6, ..hello() }) == .Err(.WrongContent)
+        assert fetch(Asset { size: 4, ..hello() }) is .Err(_)
+        assert fetch(Asset { digest: "sha256:00", ..hello() }) == .Err(.WrongContent)
+        assert (try download(hello(), "1.0.0") { _ => false }) == .Err(.Stopped)
+    }
+    provide { http.Client.Stub(canned(200, "hellO")) } { assert fetch(hello()) == .Err(.WrongContent) }
+    provide { http.Client.Stub(canned(404, "hello")) } { assert fetch(hello()) == .Err(.BadResponse) }
+    provide { http.Client.Stub(canned(0, "")) } { assert fetch(hello()) == .Err(.NetworkFailed) }
+}

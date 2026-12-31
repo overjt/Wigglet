@@ -1,9 +1,9 @@
 /// HTTPS in Blood alone, the same on every system: `pkg/http` over `pkg/tls`. It speaks TLS 1.3
 /// only, checks certificates against the system's roots, and ignores proxy settings.
 ///
-/// Blood calls its TLS early and unaudited. That is acceptable here because the update check sends
-/// nothing private and downloads nothing: the most a forged answer can do is announce a version.
-/// Do not use it for downloads without verifying their signature.
+/// Blood calls its TLS early and unaudited. Update checks and downloads use it all the same, by
+/// choice of the maintainer. [[wigglet.download]] compares each file with the digest that GitHub
+/// gives, which catches damaged files but comes over the same connection.
 namespace wigglet
 
 pub bundle Network = { tls.Unaudited, http.DnsLookup, http.Client.Live }

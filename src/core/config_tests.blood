@@ -44,8 +44,10 @@ test "usage text ends with one newline" {
 
 test "labels that would not fit do not name the release" {
     let long = "v1.2.3-a-tag-that-is-much-too-long-for-a-row-in-the-tray-menu"
-    assert download_label("v1.2.3") == "Download v1.2.3..."
-    assert download_label(long) == "Download the new version..."
+    assert install_label("v1.2.3") == "Install v1.2.3 and Restart"
+    assert install_label(long) == "Install the new version and Restart"
+    assert install_failed_label("v1.2.3") == "Update failed. Download v1.2.3..."
+    assert downloading_status("v1.2.3", 42) == "Downloading v1.2.3 (42%)..."
     assert new_version_status("v1.2.3") == "New version v1.2.3 available"
     assert new_version_status(long) == "New version available"
 }
@@ -53,6 +55,11 @@ test "labels that would not fit do not name the release" {
 test "parse_args reads --doctor" {
     assert parse_args(["--doctor"])?.doctor
     assert !parse_args([])?.doctor
+}
+
+test "parse_args reads --on" {
+    assert parse_args(["--on"])?.on
+    assert !parse_args([])?.on
 }
 
 test "parse_args reads --toggle" {

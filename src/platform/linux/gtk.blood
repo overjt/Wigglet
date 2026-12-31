@@ -53,6 +53,7 @@ pub shareable extern service Gtk {
     priv fn choice(combo: Widget) -> i32 = "gtk_combo_box_get_active"
     priv fn set_choice(combo: Widget, index: i32) = "gtk_combo_box_set_active"
     priv fn button(@ptr label: [u8]) -> Widget = "gtk_button_new_with_label"
+    priv fn set_button_label(button: Widget, @ptr label: [u8]) = "gtk_button_set_label"
 
     priv fn indicator(id: std.ffi.CStr, @ptr icon: [u8], category: i32) -> Option<Widget> = "app_indicator_new"
     priv fn set_status(indicator: Widget, status: i32) = "app_indicator_set_status"

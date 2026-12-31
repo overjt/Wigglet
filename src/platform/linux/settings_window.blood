@@ -17,6 +17,7 @@ struct SettingsWindow {
     amplitude_value: Widget
     check_updates: Widget
     check_hours: Widget
+    update_button: Widget
     status: Widget
     autostart: Widget
     start_enabled: Widget
@@ -60,9 +61,9 @@ fn SettingsWindow.build(ui: u64) -> SettingsWindow needs { Gtk, SettingsCallback
     for hours in wigglet.CHECK_HOURS { Gtk.add_choice(check_hours, c_text("$hours h")) }
     let _ = Gtk.connect(check_hours, c"changed", SettingsCallbacks.control_changed(), ui, 0, 0)
     let check_row = Gtk.row(HORIZONTAL, 8)
-    let check_now = Gtk.button(c_text(wigglet.config.SETTINGS_CHECK_NOW))
-    let _ = Gtk.connect(check_now, c"clicked", SettingsCallbacks.check_now(), ui, 0, 0)
-    Gtk.add(check_row, check_now)
+    let update_button = Gtk.button(c_text(wigglet.config.SETTINGS_CHECK_NOW))
+    let _ = Gtk.connect(update_button, c"clicked", SettingsCallbacks.check_now(), ui, 0, 0)
+    Gtk.add(check_row, update_button)
     let status = Gtk.label(c_text(""))
     Gtk.add(check_row, status)
     Gtk.add(root, check_row)
@@ -83,7 +84,7 @@ fn SettingsWindow.build(ui: u64) -> SettingsWindow needs { Gtk, SettingsCallback
     }
     Gtk.add(root, hotkey_row)
     SettingsWindow {
-        window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, status
+        window, interval, interval_value, amplitude, amplitude_value, check_updates, check_hours, update_button, status
         autostart, start_enabled, hotkey_modifiers, hotkey_key
     }
 }
@@ -117,6 +118,11 @@ fn add_checkbox(root: Widget, ui: u64, title: str) -> Widget needs { Gtk, Settin
     let _ = Gtk.connect(box, c"toggled", SettingsCallbacks.control_changed(), ui, 0, 0)
     Gtk.add(root, box)
     box
+}
+
+fn SettingsWindow.show_update(w: SettingsWindow, update: wigglet.UpdateState) needs { Gtk } {
+    Gtk.set_button_label(w.update_button, c_text(wigglet.update_button(update)))
+    Gtk.set_text(w.status, c_text(wigglet.update_status(update)))
 }
 
 /// Shows `s` and the autostart state in the controls, then brings the window to the front.
@@ -204,7 +210,10 @@ fn hotkey_changed(_widget: u64, ui: u64) {
 
 @target(os: "linux")
 @c_fn("wigglet_gtk_check_now")
-fn check_now(_widget: u64, ui: u64) { with_app<()>(ui) { app => app.request_update_check() } }
+fn check_now(_widget: u64, ui: u64) {
+    let shown = current_status(ui).update
+    with_app<()>(ui) { app => app.press_update_button(shown) }
+}
 
 @target(os: "linux")
 @c_fn("wigglet_gtk_settings_closed")

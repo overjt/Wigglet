@@ -226,6 +226,11 @@ fn SettingsWindow.set_checked(w: SettingsWindow, id: i32, on: bool) needs { Win3
     let _ = w.send(id, BM_SETCHECK, if on { 1 } else { 0 }, 0)
 }
 
+fn SettingsWindow.show_update(w: SettingsWindow, update: wigglet.UpdateState) needs { Win32 } {
+    w.set_text(ID_CHECK_NOW, wigglet.update_button(update))
+    w.set_text(ID_STATUS, wigglet.update_status(update))
+}
+
 /// Shows `s` and the autostart state in the controls, then brings the window to the front.
 fn SettingsWindow.show(w: SettingsWindow, s: wigglet.Settings) needs { Win32 } {
     let _ = w.send(ID_INTERVAL, TBM_SETPOS, 1, s.interval_ms.to_i64())
@@ -285,7 +290,8 @@ fn apply_controls(ui: u64, w: SettingsWindow, only_sliders: bool) needs { Win32,
 /// A control reported `code`, the high word of its `WM_COMMAND`.
 fn control_command(ui: u64, w: SettingsWindow, id: i32, code: u64) needs { Win32, std.sys.Process, std.sys.Clock } {
     if code == BN_CLICKED && id == ID_CHECK_NOW {
-        with_app<()>(ui) { app => app.request_update_check() }
+        let shown = current_status(ui).update
+        with_app<()>(ui) { app => app.press_update_button(shown) }
     } else if code == BN_CLICKED && (id == ID_CHECK_UPDATES || id == ID_AUTOSTART || id == ID_START_ENABLED) {
         apply_controls(ui, w, false)
     } else if code == CBN_SELCHANGE {

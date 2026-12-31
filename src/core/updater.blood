@@ -1,5 +1,5 @@
-/// Update checks: asks the GitHub Releases API for the latest release and decides whether it is
-/// newer. It only informs: nothing is downloaded or installed.
+/// Updates: asks the GitHub Releases API for the latest release, decides whether it is newer, and
+/// downloads the file that replaces this copy. [[Installer]] puts that in place.
 namespace wigglet
 
 pub const LATEST_RELEASE_API_URL: str = "https://api.github.com/repos/overjt/Wigglet/releases/latest"
@@ -46,12 +46,62 @@ pub fn Version.is_newer(latest: Version, current: Version) -> bool {
     latest.patch > current.patch
 }
 
+/// How a copy of the program was installed.
+@derive(Copy, Eq, Show)
+pub enum PackageKind { MacBundle, MacExecutable, WindowsExecutable, LinuxExecutable, AppImage, Deb, Rpm, Pacman }
+
+@derive(Copy, Eq, Show)
+pub enum Machine { X64, Arm64 }
+
+/// What has to be downloaded to replace a copy of the program.
+@derive(Copy, Eq, Show)
+pub struct Package { pub kind: PackageKind, pub machine: Machine }
+
+/// The name of the file in release `tag`, as `.github/workflows/main.yml` publishes it.
+pub fn Package.file_name(p: Package, tag: str) -> str {
+    let version = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let (go, gnu) = match p.machine {
+        .X64 => ("amd64", "x86_64")
+        .Arm64 => ("arm64", "aarch64")
+    }
+    match p.kind {
+        .MacBundle => "Wigglet-$version-Installer.dmg"
+        .MacExecutable => "wigglet-$version-darwin-$go"
+        .WindowsExecutable => "wigglet-$version-windows-$go.exe"
+        .LinuxExecutable => "wigglet-$version-linux-$go"
+        .AppImage => "Wigglet-$version-$gnu.AppImage"
+        .Deb => "wigglet_$version-1_$go.deb"
+        .Rpm => "wigglet-$version-1.$gnu.rpm"
+        .Pacman => "wigglet-$version-1-$gnu.pkg.tar.zst"
+    }
+}
+
+/// A file of a release.
+@derive(Eq, Show)
+pub struct Asset {
+    pub name: str
+    pub url: str
+    pub size: u64
+    /// `sha256:` and 64 lower-case digits.
+    pub digest: str
+}
+
 @derive(Eq, Show)
 pub struct Release {
     /// Release tag, such as `v1.2.3`.
     pub tag: str
     /// The page people read about this release.
     pub html_url: str
+    pub assets: Vec<Asset> = []
+}
+
+/// The file that replaces a copy installed as `package`, if the release has it.
+pub fn Release.asset_for(r: Release, package: Package) -> Option<Asset> {
+    let name = package.file_name(r.tag)
+    for asset in r.assets {
+        if asset.name == name { return .Some(asset.clone()) }
+    }
+    .None
 }
 
 /// Extracts the release from a GitHub response body. Unknown fields are ignored; a body that does
@@ -65,19 +115,57 @@ fn read_release(body: [u8]) -> Option<Release> fails { std.json.Bad } {
     if !(p.peek_kind()? is .Object) { return .None }
     let tag: Option<str> = .None
     let html_url: Option<str> = .None
+    let assets: Vec<Asset> = []
     p.enter_object()?
     while p.next_field_key()? is .Some(key) {
         if std.json.key_eq(key, "tag_name") {
             tag = read_text(mut p)?
         } else if std.json.key_eq(key, "html_url") {
             html_url = read_text(mut p)?
+        } else if std.json.key_eq(key, "assets") {
+            assets = read_assets(mut p)?
         } else {
             p.skip_value()?
         }
     }
     if !p.at_end() { return .None }
     let .Some(found) = move tag else { return .None }
-    .Some(Release { tag: move found, html_url: (move html_url) ?? RELEASES_PAGE_URL.clone() })
+    .Some(Release { tag: move found, html_url: (move html_url) ?? RELEASES_PAGE_URL.clone(), assets: move assets })
+}
+
+/// The files of a release, without those that lack a name, an address, a size or a digest.
+fn read_assets(mut p: std.json.Pull) -> Vec<Asset> fails { std.json.Bad } {
+    let assets: Vec<Asset> = []
+    if !(p.peek_kind()? is .Array) {
+        p.skip_value()?
+        return assets
+    }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if !(kind is .Object) {
+            p.skip_value()?
+            continue
+        }
+        let asset = Asset { name: "", url: "", size: 0, digest: "" }
+        p.enter_object()?
+        while p.next_field_key()? is .Some(key) {
+            if std.json.key_eq(key, "name") {
+                asset.name = read_text(mut p)? ?? ""
+            } else if std.json.key_eq(key, "browser_download_url") {
+                asset.url = read_text(mut p)? ?? ""
+            } else if std.json.key_eq(key, "digest") {
+                asset.digest = read_text(mut p)? ?? ""
+            } else if std.json.key_eq(key, "size") {
+                asset.size = p.read_u64()?
+            } else {
+                p.skip_value()?
+            }
+        }
+        if !asset.name.is_empty() && !asset.url.is_empty() && !asset.digest.is_empty() && asset.size > 0 {
+            assets.push(move asset)
+        }
+    }
+    assets
 }
 
 /// A non-empty string, or `.None` after skipping any other value.
@@ -122,4 +210,46 @@ pub fn fetch_latest_release(app_version: str) -> CheckResult needs { http.Client
     let .Some(current) = Version.parse(app_version) else { return .UpdateAvailable(move release) }
     let .Some(latest) = Version.parse(release.tag) else { fail .BadResponse }
     if latest.is_newer(current) { .UpdateAvailable(move release) } else { .UpToDate }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DownloadError { NetworkFailed, BadResponse, WrongContent, Stopped }
+
+const DOWNLOAD_TIMEOUT_MS: u64 = 1_800_000
+const DOWNLOAD_CHUNK_BYTES: u64 = 64 * 1024
+/// Far more than any package has, and little enough to keep in memory.
+const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024
+
+fn download_request(asset: Asset, app_version: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.get(asset.url)
+        .with_header("User-Agent", user_agent(app_version))?
+        .with_timeout(http.ClientTimeout { total_ms: DOWNLOAD_TIMEOUT_MS })
+        .with_max_response_bytes(asset.size)
+}
+
+/// Downloads `asset` and checks its size and digest, so a truncated or damaged file never gets
+/// installed. `progress` hears the percentage after each part and answers whether to go on.
+pub fn download(asset: Asset, app_version: str, progress: (u64) -> bool) -> Vec<u8> needs { http.Client } fails { DownloadError } {
+    if asset.size > MAX_PACKAGE_BYTES { fail .BadResponse }
+    let request = try { download_request(asset, app_version)? } catch { _ => fail .BadResponse }
+    // GitHub answers with a redirect to where it stores the files.
+    let bytes = provide { http.Client.Redirects(http.RedirectConfig {}) } { receive(request, asset.size, progress)? }
+    if bytes.len() != asset.size { fail .WrongContent }
+    if "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}" != asset.digest { fail .WrongContent }
+    bytes
+}
+
+fn receive(request: http.ClientRequest, size: u64, progress: (u64) -> bool) -> Vec<u8> needs { http.Client } fails { DownloadError } {
+    let opened = try { http.Client.open(request)? } catch { _ => fail .NetworkFailed }
+    let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move body)
+    if status != 200 { fail .BadResponse }
+    let bytes: Vec<u8> = []
+    loop {
+        let chunk = try { http.Client.read_body(mut body, DOWNLOAD_CHUNK_BYTES)? } catch { _ => fail .NetworkFailed }
+        bytes.append_copy(chunk.data)
+        if bytes.len() > size { fail .WrongContent }
+        if !progress(bytes.len() * 100 / size) { fail .Stopped }
+        if chunk.done { return bytes }
+    }
 }

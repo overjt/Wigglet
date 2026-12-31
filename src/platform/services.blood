@@ -15,6 +15,25 @@ pub shareable service MouseMover {
     fn state() -> PointerState
 }
 
+/// Why an update was not installed.
+@derive(Copy, Eq, Show)
+pub enum InstallError {
+    /// The user did not give the permission it needs.
+    Cancelled
+    Failed
+}
+
+/// Replaces the installed program. The update thread calls it.
+pub shareable service Installer {
+    /// What replaces this copy; `.None` when it cannot be replaced.
+    fn package() -> Option<Package>
+    /// Puts the downloaded `bytes` of `package` in place of this copy, and returns what to start
+    /// to run the new one. After a failure the old one is still there.
+    fn install(package: Package, bytes: [u8]) -> str fails { InstallError }
+    /// Removes what the last update could not while the old program was running.
+    fn tidy()
+}
+
 /// Hands work to the thread that owns the interface; each back end has its own way to wake it.
 pub shareable service MainThread {
     fn post(move change: UiChange)
