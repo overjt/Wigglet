@@ -94,7 +94,24 @@ fi
 
 # Seal the whole bundle. The linker only signs the bare binary, and macOS ties
 # the Accessibility grant and the login item to a valid bundle signature.
-codesign --force --sign - "${APP_BUNDLE}"
+#
+# With WIGGLET_SIGN_P12 and WIGGLET_SIGN_PASSWORD (see tools/create-signing-certificate.sh) the
+# signature stays the same from release to release, and with it the grant; without them it is ad hoc.
+if [ -n "${WIGGLET_SIGN_P12:-}" ]; then
+    # A keychain of its own, so that nobody's login keychain changes.
+    SIGN_DIR="$(mktemp -d)"
+    KEYCHAIN="${SIGN_DIR}/signing.keychain-db"
+    KEYCHAIN_PASSWORD="$(/usr/bin/openssl rand -hex 24)"
+    trap 'security delete-keychain "${KEYCHAIN}" 2> /dev/null || true; rm -rf "${SIGN_DIR}"' EXIT
+    security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+    security import "${WIGGLET_SIGN_P12}" -k "${KEYCHAIN}" -P "${WIGGLET_SIGN_PASSWORD:-}" -T /usr/bin/codesign > /dev/null
+    security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}" > /dev/null
+    IDENTITY="$(security find-identity -p codesigning "${KEYCHAIN}" | awk '/^ *1\)/ { print $2; exit }')"
+    [ -n "${IDENTITY}" ] || { echo "Error: ${WIGGLET_SIGN_P12} holds no code-signing certificate" >&2; exit 1; }
+    codesign --force --keychain "${KEYCHAIN}" --sign "${IDENTITY}" "${APP_BUNDLE}"
+else
+    codesign --force --sign - "${APP_BUNDLE}"
+fi
 codesign --verify --strict "${APP_BUNDLE}"
 
 echo "✅ macOS .app bundle created at ${APP_BUNDLE}"

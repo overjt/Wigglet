@@ -1,8 +1,8 @@
 /// Persistent user settings, kept as JSON in the per-OS configuration directory.
 ///
 /// Precedence: defaults, then `settings.json`, then explicit command-line flags (applied by the
-/// caller). A missing or corrupt file silently gives the defaults, so a bad hand edit can never
-/// make the application unlaunchable.
+/// caller). A missing file gives the defaults. So does a corrupt one, which is first kept under
+/// another name, so a bad hand edit neither stops the application nor gets lost.
 namespace wigglet
 
 pub const DEFAULT_CHECK_INTERVAL_HOURS: u32 = 24
@@ -16,9 +16,10 @@ pub const MAX_AMPLITUDE_PX: i32 = 50
 pub const MAX_CHECK_INTERVAL_HOURS: u32 = 168
 
 const SETTINGS_FILE_NAME: str = "settings.json"
+const CORRUPT_FILE_NAME: str = "settings.corrupt.json"
 const MAX_SETTINGS_BYTES: u64 = 4096
 
-@derive(Copy, Eq, Show, std.Json)
+@derive(Copy, Eq, Show)
 pub struct Settings {
     /// Scheduler tick interval in milliseconds.
     pub interval_ms: u64 = wigglet.config.DEFAULT_TICK_INTERVAL_MS
@@ -32,6 +33,8 @@ pub struct Settings {
     pub autostart: bool = false
     /// Whether the jiggler is enabled at launch.
     pub start_enabled: bool = false
+    /// The global shortcut that toggles the jiggler.
+    pub hotkey: Hotkey = Hotkey.default_choice()
 }
 
 pub fn Settings.clamped(s: Settings) -> Settings {
@@ -66,9 +69,11 @@ pub fn default_config_dir() -> Option<str> needs { std.sys.Env } {
     }
 }
 
-pub fn settings_file_path(dir: str) -> str {
+pub fn settings_file_path(dir: str) -> str { file_in(dir, SETTINGS_FILE_NAME) }
+
+fn file_in(dir: str, name: str) -> str {
     let sep = if std.os.target() is .Windows { "\\" } else { "/" }
-    "$dir$sep$SETTINGS_FILE_NAME"
+    "$dir$sep$name"
 }
 
 /// Loads the settings kept in `dir`; any error gives the defaults.
@@ -76,7 +81,10 @@ pub fn Settings.load(dir: str) -> Settings needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_regular_bounded(settings_file_path(dir), MAX_SETTINGS_BYTES)? } catch {
         std.sys.IoError { .. } => return Settings {}
     }
-    Settings.parse(text) ?? Settings {}
+    if Settings.parse(text) is .Some(s) { return s }
+    // The next save would overwrite what the user wrote.
+    let _ = (try std.sys.Fs.rename(settings_file_path(dir), file_in(dir, CORRUPT_FILE_NAME))).is_ok()
+    Settings {}
 }
 
 /// Parses and clamps settings. Unknown keys are ignored so files from newer versions still load;
@@ -85,8 +93,8 @@ pub fn Settings.parse(text: [u8]) -> Option<Settings> {
     try { .Some(read_settings(text)?.clamped()) } catch { std.json.Bad { .. } => .None }
 }
 
-const KEYS: [str; 6] =
-    ["interval_ms", "amplitude_px", "check_updates", "check_interval_hours", "autostart", "start_enabled"]
+const KEYS: [str; 7] =
+    ["interval_ms", "amplitude_px", "check_updates", "check_interval_hours", "autostart", "start_enabled", "hotkey"]
 
 fn key_index(key: [u8]) -> Option<u64> {
     for i in 0..KEYS.len() {
@@ -97,7 +105,7 @@ fn key_index(key: [u8]) -> Option<u64> {
 
 fn read_settings(text: [u8]) -> Settings fails { std.json.Bad } {
     let s = Settings {}
-    let seen: [bool; 6] = [false; 6]
+    let seen: [bool; 7] = [false; 7]
     let p = std.json.Pull.new(text)
     p.enter_object()?
     while p.next_field_key()? is .Some(key) {
@@ -113,7 +121,9 @@ fn read_settings(text: [u8]) -> Settings fails { std.json.Bad } {
             2 => { s.check_updates = p.read_bool()? }
             3 => { s.check_interval_hours = read_u32(mut p)? }
             4 => { s.autostart = p.read_bool()? }
-            _ => { s.start_enabled = p.read_bool()? }
+            5 => { s.start_enabled = p.read_bool()? }
+            // A shortcut that is not offered, perhaps from a newer version, leaves the default.
+            _ => { s.hotkey = Hotkey.parse(p.read_str()?) ?? s.hotkey }
         }
     }
     if !p.at_end() { fail bad(p, "the end of the document") }
@@ -159,10 +169,32 @@ fn read_i32(mut p: std.json.Pull) -> i32 fails { std.json.Bad } {
     fail bad(p, "a 32-bit integer")
 }
 
+/// What `settings.json` holds. The shortcut is only there when it is not the default, which
+/// differs between operating systems.
+@derive(std.Json)
+struct SettingsFile {
+    interval_ms: u64
+    amplitude_px: i32
+    check_updates: bool
+    check_interval_hours: u32
+    autostart: bool
+    start_enabled: bool
+    @std.Json(omit_empty) hotkey: Option<str>
+}
+
 /// The settings as JSON indented by two spaces, without a trailing newline.
 pub fn Settings.to_json(s: Settings) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.with_capacity(192)
-    std.json.encode_pretty_into(s, std.json.PrettyOptions {}, mut out)
+    let file = SettingsFile {
+        interval_ms: s.interval_ms
+        amplitude_px: s.amplitude_px
+        check_updates: s.check_updates
+        check_interval_hours: s.check_interval_hours
+        autostart: s.autostart
+        start_enabled: s.start_enabled
+        hotkey: if s.hotkey == Hotkey.default_choice() { .None } else { .Some(s.hotkey.to_text()) }
+    }
+    let out = std.bytes.Bytes.with_capacity(224)
+    std.json.encode_pretty_into(file, std.json.PrettyOptions {}, mut out)
     out
 }
 
@@ -201,7 +233,7 @@ pub fn check_hours_at(index: i64) -> u32 {
     if index < 0 || index >= CHECK_HOURS.len().to_i64() { DEFAULT_CHECK_INTERVAL_HOURS } else { CHECK_HOURS[index.to_u64()] }
 }
 
-/// Clamped settings that threads read and replace as a whole. The bounds let all six values share
+/// Clamped settings that threads read and replace as a whole. The bounds let all the values share
 /// one atomic word, so a reader never waits or sees half of a change.
 pub struct SettingsCell { priv bits: std.sync.Atomic<u64> }
 
@@ -218,6 +250,8 @@ fn pack(s: Settings) -> u64 {
         | flag(s.check_updates) << 32
         | flag(s.autostart) << 33
         | flag(s.start_enabled) << 34
+        | s.hotkey.modifiers.to_u64() << 35
+        | s.hotkey.key_index() << 39
 }
 
 fn flag(on: bool) -> u64 { if on { 1 } else { 0 } }
@@ -230,5 +264,6 @@ fn unpack(bits: u64) -> Settings {
         check_updates: bits >> 32 & 1 == 1
         autostart: bits >> 33 & 1 == 1
         start_enabled: bits >> 34 & 1 == 1
+        hotkey: Hotkey { modifiers: (bits >> 35 & 0xF).to_u8(), key: 'A' + (bits >> 39 & 0x1F).to_u8() }
     }
 }

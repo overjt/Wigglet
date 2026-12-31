@@ -91,12 +91,20 @@ struct CommonControls { size: u32 = 8, classes: u32 }
 @target(os: "windows")
 pub shareable extern service Win32 {
     priv fn module_handle(name: u64) -> Option<Handle> = "GetModuleHandleW"
-    priv fn last_error() -> u32 = "GetLastError"
+    priv fn set_dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    priv fn system_metric(index: i32) -> i32 = "GetSystemMetrics"
+    priv fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
     /// A copy of `text` that lives as long as the process.
     priv fn duplicate(@ptr text: [u16]) -> u64 = "_wcsdup"
 
     priv fn register_class(class: WndClass) -> u16 = "RegisterClassW"
     priv fn create_window(ex_style: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: Option<Handle>, menu: u64, instance: Handle, param: u64) -> Option<Handle> = "CreateWindowExW"
+    priv fn find_window(@ptr class: [u16], title: u64) -> Option<Handle> = "FindWindowW"
+    /// The number every program gets for the message called `name`.
+    priv fn named_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    priv fn allow_foreground(process: u32) -> i32 = "AllowSetForegroundWindow"
+    priv fn set_class_long(window: Handle, index: i32, value: u64) -> u64 = "SetClassLongPtrW"
+    priv fn invalidate(window: Handle, area: u64, erase: i32) -> i32 = "InvalidateRect"
     priv fn destroy_window(window: Handle) -> i32 = "DestroyWindow"
     priv fn default_procedure(window: Handle, message: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW"
     priv fn set_window_long(window: Handle, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
@@ -115,6 +123,7 @@ pub shareable extern service Win32 {
     priv fn dpi(window: Handle) -> u32 = "GetDpiForWindow"
 
     priv fn register_hotkey(window: Handle, id: i32, modifiers: u32, key: u32) -> i32 = "RegisterHotKey"
+    priv fn unregister_hotkey(window: Handle, id: i32) -> i32 = "UnregisterHotKey"
     priv fn create_icon(@ptr png: [u8], len: u32, is_icon: i32, version: u32, width: i32, height: i32, flags: u32) -> Option<Handle> = "CreateIconFromResourceEx"
     priv fn destroy_icon(icon: Handle) -> i32 = "DestroyIcon"
     priv fn cursor_position(mut at: ScreenPoint) -> i32 = "GetCursorPos"
@@ -122,8 +131,6 @@ pub shareable extern service Win32 {
 
     priv fn create_menu() -> Option<Handle> = "CreatePopupMenu"
     priv fn append_menu(menu: Handle, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW"
-    priv fn insert_menu(menu: Handle, position: u32, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "InsertMenuW"
-    priv fn delete_menu(menu: Handle, position: u32, flags: u32) -> i32 = "DeleteMenu"
     priv fn destroy_menu(menu: Handle) -> i32 = "DestroyMenu"
     priv fn track_menu(menu: Handle, flags: u32, x: i32, y: i32, reserved: i32, window: Handle, rect: u64) -> i32 = "TrackPopupMenu"
     priv fn notify_icon(action: u32, data: NotifyIconData) -> i32 = "Shell_NotifyIconW"
@@ -133,6 +140,7 @@ pub shareable extern service Win32 {
     priv fn system_parameters(action: u32, param: u32, mut metrics: NonClientMetrics, flags: u32) -> i32 = "SystemParametersInfoW"
     priv fn create_font(font: LogFont) -> Option<Handle> = "CreateFontIndirectW"
     priv fn create_brush(color: u32) -> Option<Handle> = "CreateSolidBrush"
+    priv fn delete_object(object: Handle) -> i32 = "DeleteObject"
     priv fn set_text_color(context: u64, color: u32) -> u32 = "SetTextColor"
     priv fn set_background_color(context: u64, color: u32) -> u32 = "SetBkColor"
     priv fn set_window_attribute(window: Handle, attribute: u32, value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
@@ -141,6 +149,7 @@ pub shareable extern service Win32 {
     priv fn registry_set(key: u64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], size: u32) -> i32 = "RegSetKeyValueW"
     priv fn registry_delete(key: u64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
     priv fn registry_get(key: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, data: u64, size: u64) -> i32 = "RegGetValueW"
+    priv fn registry_number(key: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut data: u32, mut size: u32) -> i32 = "RegGetValueW"
 }
 
 /// `text` as null-terminated UTF-16.
@@ -154,6 +163,23 @@ pub layer Mouse: wigglet.MouseMover needs { Win32 } {
         wigglet.Point { x: at.x, y: at.y }
     }
     fn move_to(target: wigglet.Point) { let _ = Win32.set_cursor_position(target.x, target.y) }
+    fn state() -> wigglet.PointerState { .Ready }
+}
+
+const THEME_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+const ACCEPT_REG_DWORD: u32 = 0x10
+
+/// Whether windows are light. Windows versions without the setting are.
+fn apps_are_light() -> bool needs { Win32 } { theme_flag("AppsUseLightTheme", 1) != 0 }
+
+/// Whether the taskbar is light. Windows versions without the setting have a dark one.
+fn taskbar_is_light() -> bool needs { Win32 } { theme_flag("SystemUsesLightTheme", 0) != 0 }
+
+fn theme_flag(name: str, missing: u32) -> u32 needs { Win32 } {
+    let value: u32 = 0
+    let size: u32 = 4
+    let outcome = Win32.registry_number(CURRENT_USER, wide(THEME_KEY), wide(name), ACCEPT_REG_DWORD, 0, mut value, mut size)
+    if outcome == 0 { value } else { missing }
 }
 
 /// Starting at login through the user's `Run` registry key.

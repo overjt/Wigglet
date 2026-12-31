@@ -22,6 +22,18 @@ test "to_json keeps the original layout" {
     assert SAMPLE.to_json().to_str()? == want
 }
 
+test "only a shortcut that is not the default is written" {
+    let hotkey = Hotkey { modifiers: MOD_CTRL | MOD_ALT, key: 'W' }
+    let text = Settings { hotkey, ..SAMPLE }.to_json().to_str()?
+    assert text.contains("\"hotkey\": \"Ctrl+Alt+W\"")
+    assert Settings.parse(text) == .Some(Settings { hotkey, ..SAMPLE })
+}
+
+test "an unknown shortcut leaves the default and the other settings" {
+    let s = Settings.parse("{\"hotkey\":\"Hyper+7\",\"interval_ms\":300}")
+    assert s == .Some(Settings { interval_ms: 300 })
+}
+
 test "parse ignores unknown fields" {
     let s = Settings.parse("{\"interval_ms\":300,\"future_field\":true}") ?? Settings {}
     assert s.interval_ms == 300
@@ -94,12 +106,14 @@ test "save and load round-trip through a temp dir" {
     }
 }
 
-test "load falls back to defaults on corrupt file" {
+test "load keeps a corrupt file under another name" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("wigglet")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         std.sys.write_text(settings_file_path(tmp.path()), "{{{")?
         assert Settings.load(tmp.path()) == Settings {}
+        assert std.text.from_utf8(std.sys.Fs.read(file_in(tmp.path(), CORRUPT_FILE_NAME))?)? == "{{{"
+        assert !std.sys.Fs.exists(settings_file_path(tmp.path()))?
     }
 }
 
@@ -113,7 +127,7 @@ test "load falls back to defaults when file is missing" {
 
 test "a settings cell keeps every value at its bounds" {
     let low = Settings { interval_ms: 50, amplitude_px: 1, check_updates: false, check_interval_hours: 1 }
-    let high = Settings { interval_ms: 1000, amplitude_px: 50, check_interval_hours: 168, autostart: true, start_enabled: true }
+    let high = Settings { interval_ms: 1000, amplitude_px: 50, check_interval_hours: 168, autostart: true, start_enabled: true, hotkey: Hotkey { modifiers: MOD_ALT | MOD_SUPER, key: 'Z' } }
     let cell = SettingsCell.new(low)
     assert cell.load() == low
     cell.store(high)

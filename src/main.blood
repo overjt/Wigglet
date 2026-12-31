@@ -1,7 +1,7 @@
 /// The `wigglet` program: command line, settings, and the back end for the operating system.
 namespace wigglet
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots } {
     let options = try { wigglet.config.parse_args(std.os.args())? } catch {
         wigglet.config.ParseError.HelpRequested => {
             print_err(wigglet.config.USAGE)
@@ -16,7 +16,27 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
             return 1
         }
     }
+    if options.doctor {
+        print_err("${wigglet.config.APP_NAME} $BUILD_VERSION\n")
+        match std.os.target() {
+            .MacOs => print_err("system: macOS\n")
+            .Windows => print_err("system: Windows\n")
+            _ => print_err(provide { wigglet.linux.GDBus } { wigglet.linux.diagnose() })
+        }
+        return 0
+    }
     let settings_dir = default_config_dir()
+    let socket = command_socket(settings_dir)
+    let command: Command = if options.toggle { .Toggle } else { .ShowSettings }
+    let taken = match std.os.target() {
+        .Windows => provide { wigglet.windows.Win32 } { wigglet.windows.send_command(command) }
+        _ => if socket is .Some(path) { send_command(path, command) } else { false }
+    }
+    if taken { return 0 }
+    if options.toggle {
+        print_err("${wigglet.config.APP_NAME} is not running\n")
+        return 1
+    }
     let settings = if settings_dir is .Some(dir) {
         if (try std.sys.Fs.make_dir_all(dir)).is_ok() { Settings.load(dir) } else { Settings {} }
     } else {
@@ -28,17 +48,20 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     let app = std.sync.Shared.new<App>(App.new(settings.clamped(), move settings_dir))
     defer std.sync.Shared.release(move app)
     try {
-        provide { std.tasks.PoolTasks } {
+        provide { std.tasks.PoolTasks, Network } {
             match std.os.target() {
-                .MacOs => provide { wigglet.macos.System } { wigglet.macos.run(app, random_seed())? }
+                .MacOs => provide { wigglet.macos.System } { wigglet.macos.run(app, random_seed(), socket)? }
                 .Windows => provide { wigglet.windows.System } { wigglet.windows.run(app, random_seed())? }
-                _ => provide { wigglet.linux.System } { wigglet.linux.run(app, random_seed())? }
+                _ => provide { wigglet.linux.System } { wigglet.linux.run(app, random_seed(), socket)? }
             }
         }
         0
     } catch {
         e => {
-            print_err("error: ${startup_error_name(e)}\n")
+            let text = "error: ${startup_error_name(e)}"
+            print_err("$text\n")
+            // A Windows program has no terminal to print to.
+            if std.os.target() is .Windows { provide { wigglet.windows.Win32 } { wigglet.windows.show_error(text) } }
             1
         }
     }

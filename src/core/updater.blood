@@ -1,6 +1,5 @@
 /// Update checks: asks the GitHub Releases API for the latest release and decides whether it is
-/// newer. The transport is a service, [[HttpClient]], that each back end implements with the
-/// HTTPS stack of its operating system.
+/// newer. It only informs: nothing is downloaded or installed.
 namespace wigglet
 
 pub const LATEST_RELEASE_API_URL: str = "https://api.github.com/repos/overjt/Wigglet/releases/latest"
@@ -97,25 +96,27 @@ pub enum CheckError { NetworkFailed, BadResponse }
 @derive(Eq, Show)
 pub enum CheckResult { UpToDate, UpdateAvailable { release: Release } }
 
-pub struct HttpHeader { pub name: str, pub value: str }
+/// How long one check may take, and how large its answer may be.
+const CHECK_TIMEOUT_MS: u64 = 30_000
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024
 
-pub struct HttpResponse { pub status: i64, pub body: std.bytes.Bytes }
-
-/// One blocking HTTPS GET with verified certificates, from any thread. Only a response, whatever
-/// its status, is a success.
-pub shareable service HttpClient {
-    fn get(url: str, headers: Vec<HttpHeader>) -> HttpResponse fails { CheckError }
+fn latest_release_request(app_version: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.get(LATEST_RELEASE_API_URL)
+        .with_header("User-Agent", user_agent(app_version))?
+        .with_header("Accept", "application/vnd.github+json")?
+        .with_timeout(http.ClientTimeout { total_ms: CHECK_TIMEOUT_MS })
+        .with_max_response_bytes(MAX_RESPONSE_BYTES)
 }
 
 /// Asks for the latest release and compares it with `app_version`. A version that cannot be
 /// parsed, such as `dev`, is older than any release.
-pub fn fetch_latest_release(app_version: str) -> CheckResult needs { HttpClient } fails { CheckError } {
-    let headers: Vec<HttpHeader> = [
-        HttpHeader { name: "User-Agent", value: user_agent(app_version) }
-        HttpHeader { name: "Accept-Encoding", value: "identity" }
-        HttpHeader { name: "Accept", value: "application/vnd.github+json" }
-    ]
-    let response = HttpClient.get(LATEST_RELEASE_API_URL, headers)?
+pub fn fetch_latest_release(app_version: str) -> CheckResult needs { http.Client } fails { CheckError } {
+    let request = try { latest_release_request(app_version)? } catch { _ => fail .BadResponse }
+    // GitHub redirects when the repository is renamed.
+    let response = try { http.execute_with_redirects(request, http.RedirectConfig {})? } catch {
+        http.ClientError.Request { .. } => fail .NetworkFailed
+        http.ClientError.Response { .. } => fail .BadResponse
+    }
     if response.status < 200 || response.status >= 300 { fail .BadResponse }
     let .Some(release) = Release.parse(response.body) else { fail .BadResponse }
     let .Some(current) = Version.parse(app_version) else { return .UpdateAvailable(move release) }

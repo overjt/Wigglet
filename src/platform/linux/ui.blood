@@ -1,5 +1,6 @@
-/// The Linux back end: an Ayatana AppIndicator with a GTK menu, the X11 hotkey and the GTK main
-/// loop. GTK work happens on the main thread; other threads post to it.
+/// The Linux back end: an Ayatana AppIndicator with a GTK menu, the shortcut of the session at
+/// hand (X11 or Wayland) and the GTK main loop. GTK work happens on the main thread; other threads
+/// post to it.
 namespace wigglet.linux
 
 const CATEGORY_APPLICATION_STATUS: i32 = 0
@@ -12,31 +13,40 @@ const SOURCE_REMOVE: i32 = 0
 
 @target(os: "linux")
 pub shareable extern service MenuCallbacks {
-    @c_symbol("wigglet_gtk_toggle") priv fn toggle_activated() -> std.ffi.CFn<fn(u64, u64) -> ()>
-    @c_symbol("wigglet_gtk_quit") priv fn quit_activated() -> std.ffi.CFn<fn(u64, u64) -> ()>
-    @c_symbol("wigglet_gtk_notice") priv fn notice_activated() -> std.ffi.CFn<fn(u64, u64) -> ()>
-    @c_symbol("wigglet_gtk_check_updates") priv fn check_updates_activated() -> std.ffi.CFn<fn(u64, u64) -> ()>
-    @c_symbol("wigglet_gtk_settings") priv fn settings_activated() -> std.ffi.CFn<fn(u64, u64) -> ()>
-    @c_symbol("wigglet_x11_readable") priv fn hotkey_readable() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>
+    @c_symbol("wigglet_gtk_menu") priv fn menu_activated() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("wigglet_x11_readable") priv fn keyboard_readable() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>
     @c_symbol("wigglet_gtk_message") priv fn main_thread_message() -> std.ffi.CFn<fn(u64) -> i32>
 }
 
-/// The parts of the tray that change. The indicator takes icons as file paths.
-struct Tray { indicator: Widget, icon_on: str, icon_off: str, notice: Widget }
+/// The tray and its menu items, one for each of [[wigglet.menu_rows]]. The indicator takes icons
+/// as file paths.
+struct Tray { indicator: Widget, icon_on: str, icon_off: str, items: Vec<Widget> }
+
+/// The main thread's part of an X11 session.
+@derive(Copy)
+struct X11Session { display: Display, keyboard: Keyboard }
 
 /// What the main thread's callbacks work on, in a thread-pinned `std.hot` box whose id GLib hands
 /// back to each of them. Callbacks copy what they need out of the box, so one that runs inside
 /// another never finds it taken.
 linear struct Ui {
     app: std.sync.Shared<wigglet.App>
+    status: wigglet.Status
     tray: Tray
-    hotkey: Option<Hotkey> = .None
     window: Option<SettingsWindow> = .None
-    /// Set while the program itself changes the settings controls.
+    /// Set while the program itself changes the settings controls or the menu's check mark.
     syncing: bool = false
+    /// `.None` in a Wayland session.
+    x11: Option<X11Session>
+    grab: Option<Grab> = .None
+    pointer: std.sync.Shared<PortalPointer>
+    /// The box of the [[Portals]].
+    portals: u64
+    /// The keys the desktop chose, if they are its choice.
+    assigned_keys: Option<str> = .None
 }
 
-fn with_app(ui: u64, act: wigglet.App -> ()) {
+fn with_app<R>(ui: u64, act: wigglet.App -> R) -> R {
     let app = std.hot.with_box<Ui, std.sync.Shared<wigglet.App>>(ui) { u => u.app.share() }
     defer std.sync.Shared.release(move app)
     std.sync.Shared.with(app) { a => act(a) }
@@ -44,6 +54,14 @@ fn with_app(ui: u64, act: wigglet.App -> ()) {
 
 fn settings_window(ui: u64) -> Option<SettingsWindow> {
     std.hot.with_box<Ui, Option<SettingsWindow>>(ui) { u => u.window }
+}
+
+fn current_status(ui: u64) -> wigglet.Status {
+    std.hot.with_box<Ui, wigglet.Status>(ui) { u => u.status.clone() }
+}
+
+fn current_hotkey(ui: u64) -> wigglet.Hotkey {
+    std.hot.with_box<Ui, wigglet.Hotkey>(ui) { u => u.status.hotkey }
 }
 
 struct Message { ui: u64, change: wigglet.UiChange }
@@ -60,91 +78,175 @@ layer MainLoop(ui: u64): wigglet.MainThread needs { Gtk, MenuCallbacks } {
 @c_fn("wigglet_gtk_message")
 fn main_thread_message(message: u64) -> i32 {
     let Message { ui, change } = std.hot.box_into_inner<Message>(message)
-    let tray = std.hot.with_box<Ui, Tray>(ui) { u => u.tray.clone() }
-    provide { Gtk } {
+    provide { std.sys.Host, PortalWork, SettingsCallbacks } {
         match change {
-            .Enabled(on) => tray.show_enabled(on)
-            .Notice(.Some(text)) => {
-                Gtk.set_menu_label(tray.notice, c_text(text))
-                Gtk.show(tray.notice)
-            }
-            .Notice(.None) => Gtk.hide(tray.notice)
-            .Status(text) => {
-                if settings_window(ui) is .Some(w) { Gtk.set_text(w.status, c_text(text ?? "")) }
+            .Run(.Toggle) => toggle(ui)
+            .Run(.ShowSettings) => show_settings(ui)
+            _ => {
+                let news = std.hot.with_box_mut<Ui, bool>(ui) { mut u => u.status.apply(change) }
+                if news { show_status(ui) }
+                if change is .Enabled(on) {
+                    if is_wayland(ui) { sync_pointer(ui, on) }
+                }
             }
         }
     }
     SOURCE_REMOVE
 }
 
-fn Tray.show_enabled(t: Tray, on: bool) needs { Gtk } {
-    let tip = if on { wigglet.config.TOOLTIP_ENABLED } else { wigglet.config.TOOLTIP_DISABLED }
-    Gtk.set_icon(t.indicator, c_text(if on { t.icon_on } else { t.icon_off }), c_text(tip))
-    Gtk.set_indicator_title(t.indicator, c_text(tip))
+fn is_wayland(ui: u64) -> bool { std.hot.with_box<Ui, bool>(ui) { u => u.x11 is .None } }
+
+fn set_pointer_state(ui: u64, state: wigglet.PointerState) needs { Gtk } {
+    if (std.hot.with_box_mut<Ui, bool>(ui) { mut u => u.status.apply(.Pointer(state)) }) { show_status(ui) }
+}
+
+fn set_hotkey_state(ui: u64, state: wigglet.HotkeyState) needs { Gtk } {
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.status.hotkey_state = state }
+    show_status(ui)
+}
+
+/// Draws the status in the tray and the settings window.
+fn show_status(ui: u64) needs { Gtk } {
+    let status = current_status(ui)
+    let tray = std.hot.with_box<Ui, Tray>(ui) { u => u.tray.clone() }
+    let tip = wigglet.tooltip(status)
+    Gtk.set_icon(tray.indicator, c_text(if status.enabled { tray.icon_on } else { tray.icon_off }), c_text(tip))
+    Gtk.set_indicator_title(tray.indicator, c_text(tip))
+    let rows = wigglet.menu_rows(status)
+    without_signals(ui) {
+        let keys = std.hot.with_box<Ui, Option<str>>(ui) { u => u.assigned_keys.clone() }
+        for i in 0..rows.len() { show_row(tray.items[i], rows[i], keys) }
+    }
+    if settings_window(ui) is .Some(w) { Gtk.set_text(w.status, c_text(wigglet.update_status(status.update))) }
+}
+
+fn show_row(item: Widget, row: wigglet.MenuRow, keys: Option<str>) needs { Gtk } {
+    Gtk.set_visible(item, if row.visible { 1 } else { 0 })
+    if row.action is .None { return }
+    Gtk.set_menu_label(item, c_text(row_label(row, keys)))
+    Gtk.set_sensitive(item, if row.enabled { 1 } else { 0 })
+    if row.checked is .Some(on) { Gtk.set_check(item, if on { 1 } else { 0 }) }
+}
+
+/// Indicators do not show the accelerators of GTK menus, so the shortcut is part of the label.
+fn row_label(row: wigglet.MenuRow, keys: Option<str>) -> str {
+    if row.shortcut is .Some(h) { "${row.label} (${keys ?? h.label()})" } else { row.label.clone() }
 }
 
 @target(os: "linux")
-@c_fn("wigglet_gtk_toggle")
-fn toggle_activated(_item: u64, ui: u64) {
-    provide { Gtk, MenuCallbacks } { toggle(ui) }
+@c_fn("wigglet_gtk_menu")
+fn menu_activated(item: u64, ui: u64) {
+    // GTK also reports a check mark that the program itself changes.
+    if (std.hot.with_box<Ui, bool>(ui) { u => u.syncing }) { return }
+    let index = std.hot.with_box<Ui, Option<u64>>(ui) { u =>
+        let found = try u.tray.items.index_of(Widget { raw: item })
+        if found is .Ok(i) { .Some(i) } else { .None }
+    }
+    let .Some(i) = index else { return }
+    if wigglet.menu_rows(current_status(ui))[i].action is .Some(action) {
+        provide { std.sys.Host, X11, XcbKeys, PortalWork, SettingsCallbacks } { perform(ui, action) }
+    }
 }
 
-/// The hotkey's X11 connection has something to read.
+fn perform(ui: u64, action: wigglet.MenuAction) needs { X11, XcbKeys, PortalWork, Files, SettingsCallbacks } {
+    match action {
+        .FixPointer => {
+            // Asks again, now or when the jiggler is next turned on.
+            sync_pointer(ui, false)
+            sync_pointer(ui, current_status(ui).enabled)
+        }
+        .FixHotkey => fix_hotkey(ui)
+        .Toggle => toggle(ui)
+        .CheckForUpdates => with_app<()>(ui) { app => app.request_update_check() }
+        .OpenRelease => open_page(wigglet.RELEASES_PAGE_URL)
+        .OpenSettings => show_settings(ui)
+        .Quit => {
+            with_app<()>(ui) { app => app.quit() }
+            Gtk.quit()
+        }
+    }
+}
+
+fn toggle(ui: u64) needs { Gtk, MenuCallbacks } {
+    provide { MainLoop(ui) } { with_app<()>(ui) { app => app.toggle() } }
+}
+
+/// Without a browser to open there is nothing else to do.
+fn open_page(url: str) needs { std.sys.Process } {
+    let open = std.sys.command("xdg-open")
+    open.args.push(url.clone())
+    open.stdout = .Null
+    open.stderr = .Null
+    let _ = (try std.sys.Process.run_status(open)).is_ok()
+}
+
+/// The keyboard's X11 connection has something to read.
 @target(os: "linux")
 @c_fn("wigglet_x11_readable")
-fn hotkey_readable(_fd: i32, _condition: u32, ui: u64) -> i32 {
-    let .Some(hotkey) = std.hot.with_box<Ui, Option<Hotkey>>(ui) { u => u.hotkey } else { return SOURCE_REMOVE }
-    provide { X11, Gtk, MenuCallbacks } {
-        for _ in 0..hotkey.presses() { toggle(ui) }
+fn keyboard_readable(_fd: i32, _condition: u32, ui: u64) -> i32 {
+    let .Some(session) = std.hot.with_box<Ui, Option<X11Session>>(ui) { u => u.x11 } else { return SOURCE_REMOVE }
+    provide { XcbKeys, Gtk, MenuCallbacks } {
+        for _ in 0..session.keyboard.presses() { toggle(ui) }
     }
     SOURCE_CONTINUE
 }
 
-fn toggle(ui: u64) needs { Gtk, MenuCallbacks } {
-    provide { MainLoop(ui), wigglet.PostedUi } { with_app(ui) { app => app.toggle() } }
-}
-
-@target(os: "linux")
-@c_fn("wigglet_gtk_quit")
-fn quit_activated(_item: u64, ui: u64) {
-    with_app(ui) { app => app.quit() }
-    provide { Gtk } { Gtk.quit() }
-}
-
-@target(os: "linux")
-@c_fn("wigglet_gtk_notice")
-fn notice_activated(_item: u64, _ui: u64) {
-    let open = std.sys.command("xdg-open")
-    open.args.push(wigglet.RELEASES_PAGE_URL.clone())
-    open.stdout = .Null
-    open.stderr = .Null
-    provide { std.sys.Host } {
-        // Without a browser to open there is nothing else to do.
-        let _ = (try std.sys.Process.run_status(open)).is_ok()
+/// Makes the shortcut in the settings the one that works.
+fn bind_hotkey(ui: u64) needs { X11, XcbKeys, PortalWork, Files } {
+    let hotkey = with_app<wigglet.Hotkey>(ui) { app => app.settings().hotkey }
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.status.hotkey = hotkey }
+    if (std.hot.with_box<Ui, Option<X11Session>>(ui) { u => u.x11 }) is .Some(session) {
+        if (std.hot.with_box<Ui, Option<Grab>>(ui) { u => u.grab }) is .Some(old) { session.keyboard.release(old) }
+        let grab = session.keyboard.grab(session.display, hotkey)
+        std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.grab = grab }
+        set_hotkey_state(ui, if grab is .Some(_) { .Ready } else { .Taken })
+    } else if is_gnome() && add_gnome_shortcut(hotkey) {
+        set_hotkey_state(ui, .Ready)
+    } else if !(std.hot.with_box_mut<Portals, bool>(portals_of(ui)) { mut p => p.has_shortcuts }) {
+        shortcuts_missing(ui)
+    } else if shortcut_was_refused(ui) {
+        set_hotkey_state(ui, .NeedsSetup)
+    } else {
+        open_shortcuts(ui)
     }
 }
 
-@target(os: "linux")
-@c_fn("wigglet_gtk_check_updates")
-fn check_updates_activated(_item: u64, ui: u64) {
-    with_app(ui) { app => app.request_update_check() }
+/// The desktop has no portal for shortcuts, so people have to bind the command themselves.
+fn shortcuts_missing(ui: u64) needs { Gtk } {
+    std.hot.with_box_mut<Portals, ()>(portals_of(ui)) { mut p => p.has_shortcuts = false }
+    set_hotkey_state(ui, .Manual)
+}
+
+fn fix_hotkey(ui: u64) needs { PortalWork, Files, SettingsCallbacks } {
+    if !is_wayland(ui) {
+        // Another program has it: choose a different one.
+        show_settings(ui)
+    } else {
+        open_shortcuts(ui)
+    }
 }
 
 /// Shows the settings window, building it the first time.
-@target(os: "linux")
-@c_fn("wigglet_gtk_settings")
-fn settings_activated(_item: u64, ui: u64) {
-    provide { std.sys.Host, Gtk, SettingsCallbacks } {
-        without_signals(ui) {
-            if settings_window(ui) is .None {
-                let built = SettingsWindow.build(ui)
-                std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = .Some(built) }
-            }
-            if settings_window(ui) is .Some(w) {
-                with_app(ui) { app => w.show(app.settings()) }
-            }
+fn show_settings(ui: u64) needs { Files, Gtk, SettingsCallbacks } {
+    without_signals(ui) {
+        if settings_window(ui) is .None {
+            let built = SettingsWindow.build(ui)
+            std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.window = .Some(built) }
         }
+        if settings_window(ui) is .Some(w) { w.show(with_app<wigglet.Settings>(ui) { app => app.settings() }) }
     }
+}
+
+/// Runs `act` while the control signals it causes are ignored: GTK also reports changes made by
+/// the program, and applying a half-filled window would overwrite settings.
+fn without_signals(ui: u64, act: () -> ()) {
+    let before = std.hot.with_box_mut<Ui, bool>(ui) { mut u =>
+        let was = u.syncing
+        u.syncing = true
+        was
+    }
+    act()
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.syncing = before }
 }
 
 /// Writes both tray icons to files of this process and returns their paths (on, off). They go to
@@ -166,78 +268,102 @@ fn write_icons_in(dir: str) -> (str, str) needs { std.sys.Fs, std.sys.Process } 
     (on, off)
 }
 
-/// Appends a visible item; [[install_tray]] connects it once there is a box to connect it to.
-fn add_menu_item(menu: Widget, label: str) -> Widget needs { Gtk } fails { wigglet.StartupError } {
-    let .Some(item) = Gtk.menu_item(c_text(label)) else { fail .GtkMenuFailed }
+/// Creates the item for `row`; [[install_tray]] connects it once there is a box to connect it to.
+fn add_menu_row(menu: Widget, row: wigglet.MenuRow) -> Widget needs { Gtk } fails { wigglet.StartupError } {
+    let created = if row.action is .None {
+        Gtk.menu_separator()
+    } else if row.checked is .Some(_) {
+        Gtk.check_item(c_text(row.label))
+    } else {
+        Gtk.menu_item(c_text(row.label))
+    }
+    let .Some(item) = created else { fail .GtkMenuFailed }
     Gtk.append(menu, item)
-    Gtk.show(item)
     item
 }
 
-fn add_menu_separator(menu: Widget) needs { Gtk } fails { wigglet.StartupError } {
-    let .Some(line) = Gtk.menu_separator() else { fail .GtkMenuFailed }
-    Gtk.append(menu, line)
-    Gtk.show(line)
-}
-
 /// Installs the indicator and its menu and returns the box their callbacks work on.
-fn install_tray(app: std.sync.Shared<wigglet.App>, icon_on: str, icon_off: str) -> u64 needs { Gtk, MenuCallbacks } fails { wigglet.StartupError } {
+fn install_tray(app: std.sync.Shared<wigglet.App>, bus: Option<Bus>, x11: Option<X11Session>, icon_on: str, icon_off: str) -> u64
+    needs { Gtk, GDBus, MenuCallbacks } fails { wigglet.StartupError } {
     let created = Gtk.indicator(c"Wigglet", c_text(icon_off), CATEGORY_APPLICATION_STATUS)
     let .Some(indicator) = created else { fail .AppIndicatorInitFailed }
     Gtk.set_status(indicator, STATUS_ACTIVE)
-    Gtk.set_icon(indicator, c_text(icon_off), c_text(wigglet.config.TOOLTIP_DISABLED))
-    Gtk.set_indicator_title(indicator, c_text(wigglet.config.APP_NAME))
 
+    let status = wigglet.Status { hotkey: std.sync.Shared.with(app) { a => a.settings().hotkey } }
     let .Some(menu) = Gtk.menu() else { fail .GtkMenuFailed }
-    let notice = add_menu_item(menu, wigglet.config.MENU_NOTICE_PLACEHOLDER)?
-    Gtk.hide(notice)
-    add_menu_separator(menu)?
-    let toggle_item = add_menu_item(menu, wigglet.config.MENU_TOGGLE)?
-    add_menu_separator(menu)?
-    let check_item = add_menu_item(menu, wigglet.config.MENU_CHECK_UPDATES)?
-    let settings_item = add_menu_item(menu, wigglet.config.MENU_SETTINGS)?
-    add_menu_separator(menu)?
-    let quit_item = add_menu_item(menu, wigglet.config.MENU_QUIT)?
+    let items: Vec<Widget> = []
+    for row in wigglet.menu_rows(status) { items.push(add_menu_row(menu, row)?) }
 
-    let tray = Tray { indicator, icon_on: icon_on.clone(), icon_off: icon_off.clone(), notice }
-    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), tray }) {
+    let tray = Tray { indicator, icon_on: icon_on.clone(), icon_off: icon_off.clone(), items: items.clone() }
+    let pointer = std.sync.Shared.new<PortalPointer>(PortalPointer.new(bus))
+    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), status, tray, x11, pointer: move pointer, portals: std.hot.box_new<Portals>(Portals {}) }) {
         .Ok(id) => id
         .Err(rejected) => {
-            let Ui { app: unused, .. } = move rejected
-            std.sync.Shared.release(move unused)
+            release_ui(move rejected)
             fail .GtkMenuFailed
         }
     }
-    let _ = Gtk.connect(notice, c"activate", MenuCallbacks.notice_activated(), ui, 0, 0)
-    let _ = Gtk.connect(toggle_item, c"activate", MenuCallbacks.toggle_activated(), ui, 0, 0)
-    let _ = Gtk.connect(check_item, c"activate", MenuCallbacks.check_updates_activated(), ui, 0, 0)
-    let _ = Gtk.connect(settings_item, c"activate", MenuCallbacks.settings_activated(), ui, 0, 0)
-    let _ = Gtk.connect(quit_item, c"activate", MenuCallbacks.quit_activated(), ui, 0, 0)
+    show_status(ui)
+    for item in items { let _ = Gtk.connect(item, c"activate", MenuCallbacks.menu_activated(), ui, 0, 0) }
     Gtk.set_menu(indicator, menu)
     ui
 }
 
+fn release_ui(move u: Ui) {
+    let Ui { app, pointer, portals, .. } = move u
+    let _ = std.hot.box_into_inner<Portals>(portals)
+    std.sync.Shared.release(move app)
+    std.sync.Shared.release(move pointer)
+}
+
 /// Every interface [[run]] needs from the operating system.
-pub bundle System = { X11, LibCurl, Gtk, MenuCallbacks }
+pub bundle System = { X11, XcbKeys, Gtk, GDBus, MenuCallbacks, SettingsCallbacks, PortalCallbacks }
+
+/// What [[run]] and what it starts use of the machine.
+bundle Machine = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.tasks.Tasks }
+
+/// Whether this is a Wayland session. X11 programs run there too, but they only see the keys and
+/// move the pointer over the windows of other X11 programs.
+fn session_is_wayland() -> bool needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_) || std.sys.Env.var("XDG_SESSION_TYPE") == .Some("wayland")
+}
 
 /// Shows the tray icon and runs `app` until the user quits.
-pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64)
-    needs { System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { wigglet.StartupError } {
+pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64, socket: Option<str>) needs { System, Machine, http.Client } fails { wigglet.StartupError } {
+    if session_is_wayland() {
+        // Before GTK, which may talk to the portal too.
+        let bus = open_bus()
+        let ui = start_interface(app, bus, .None)?
+        if bus is .Some(b) { subscribe_to_desktop(ui, b) }
+        bind_hotkey(ui)
+        let pointer = std.hot.with_box<Ui, std.sync.Shared<PortalPointer>>(ui) { u => u.pointer.share() }
+        provide { PortalMouse(pointer) } { run_app(app, ui, seed, socket) }
+        std.sync.Shared.release(move pointer)
+        if is_gnome() { remove_gnome_shortcut() }
+        return
+    }
     let .Some(mouse_display) = X11.open_display(0) else { fail .X11OpenDisplayFailed }
     defer { let _ = X11.close_display(mouse_display) }
-    let .Some(hotkey_display) = X11.open_display(0) else { fail .X11OpenDisplayFailed }
-    defer { let _ = X11.close_display(hotkey_display) }
+    let .Some(display) = X11.open_display(0) else { fail .X11OpenDisplayFailed }
+    defer { let _ = X11.close_display(display) }
+    let .Some(keyboard) = Keyboard.open(display) else { fail .X11OpenDisplayFailed }
+    defer XcbKeys.disconnect(keyboard.connection)
+    let ui = start_interface(app, .None, .Some(X11Session { display, keyboard }))?
+    let _ = Gtk.watch_fd(XcbKeys.descriptor(keyboard.connection), IO_IN, MenuCallbacks.keyboard_readable(), ui)
+    bind_hotkey(ui)
+    provide { Mouse(mouse_display) } { run_app(app, ui, seed, socket) }
+}
+
+fn start_interface(app: std.sync.Shared<wigglet.App>, bus: Option<Bus>, x11: Option<X11Session>) -> u64
+    needs { Gtk, GDBus, MenuCallbacks, std.sys.Env, std.sys.Fs, std.sys.Process } fails { wigglet.StartupError } {
     let (icon_on, icon_off) = write_icons()?
     Gtk.init(0, 0)
-    let ui = install_tray(app, icon_on, icon_off)?
-    if Hotkey.grab(hotkey_display) is .Some(hotkey) {
-        std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.hotkey = .Some(hotkey) }
-        let _ = Gtk.watch_fd(X11.connection(hotkey_display), IO_IN, MenuCallbacks.hotkey_readable(), ui)
+    install_tray(app, bus, x11, icon_on, icon_off)?
+}
+
+fn run_app(app: std.sync.Shared<wigglet.App>, ui: u64, seed: u64, socket: Option<str>) needs { System, Machine, wigglet.MouseMover, http.Client } {
+    provide { MainLoop(ui) } {
+        std.sync.Shared.with(app) { a => a.run(seed, socket) { Gtk.main_loop() } }
     }
-    let ca_file = std.sys.Env.var_non_empty("WIGGLET_CA_FILE")
-    provide { Mouse(mouse_display), MainLoop(ui), wigglet.PostedUi, NativeHttp(ca_file) } {
-        std.sync.Shared.with(app) { a => a.run(seed) { Gtk.main_loop() } }
-    }
-    let Ui { app: shared, .. } = std.hot.box_into_inner<Ui>(ui)
-    std.sync.Shared.release(move shared)
+    release_ui(std.hot.box_into_inner<Ui>(ui))
 }

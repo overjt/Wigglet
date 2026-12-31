@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regenerates src/platform/icons.blood from the PNG files next to it. Blood 0.0.24 cannot embed a
+# Regenerates src/platform/icons.blood from the PNG files next to it. Blood 0.0.28 cannot embed a
 # file at compile time, so the images live in the program as byte literals.
 set -euo pipefail
 cd "$(dirname "$0")/../src/platform"

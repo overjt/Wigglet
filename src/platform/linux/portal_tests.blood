@@ -1,0 +1,56 @@
+namespace wigglet.linux
+
+test "object paths carry our numbers" {
+    assert sender_part(":1.42") == "1_42"
+    let path = session_path("1_42", 7)
+    assert path == "/org/freedesktop/portal/desktop/session/1_42/wigglet_7"
+    assert token_number(path) == .Some(7)
+    assert token_number("/org/freedesktop/portal/desktop/session/1_42/gtk123") is .None
+    assert token_number("") is .None
+}
+
+test "requests in GVariant's text format" {
+    assert request_text(3, "", ", 'a': <'b'>") == "({'handle_token': <'wigglet_3'>, 'a': <'b'>},)"
+    assert request_text(4, "objectpath '/s', '', ", "") == "(objectpath '/s', '', {'handle_token': <'wigglet_4'>})"
+}
+
+test "only plain tokens reach the text of a call" {
+    assert is_token("0b5e9a4e-7c1d-4c55-9d55-1fb0a7f1b2c3")
+    assert !is_token("")
+    assert !is_token("a'>, 'types': <uint32 7")
+    assert !is_token("two\nlines")
+}
+
+test "shortcuts in the notations of the portal and of GNOME" {
+    let h = wigglet.Hotkey { modifiers: wigglet.MOD_ALT | wigglet.MOD_SHIFT, key: 'J' }
+    assert shortcut_id(h) == "toggle-alt+shift+j"
+    assert portal_trigger(h) == "ALT+SHIFT+j"
+    assert gnome_binding(h) == "<Alt><Shift>j"
+    let all = wigglet.Hotkey { modifiers: wigglet.MOD_CTRL | wigglet.MOD_SUPER, key: 'A' }
+    assert portal_trigger(all) == "CTRL+LOGO+a"
+    assert gnome_binding(all) == "<Control><Super>a"
+}
+
+test "our shortcut joins GNOME's list once" {
+    let ours = "'$SHORTCUT_PATH'"
+    assert with_shortcut("@as []") == "[$ours]"
+    assert with_shortcut("['/a/']") == "['/a/', $ours]"
+    assert with_shortcut("['/a/', $ours]") == "['/a/', $ours]"
+}
+
+test "our shortcut leaves GNOME's list without a trace" {
+    for list in ["@as []", "['/a/']", "['/a/', '/b/']"] { assert without_shortcut(with_shortcut(list)) == list }
+    let ours = "'$SHORTCUT_PATH'"
+    assert without_shortcut("[$ours, '/a/']") == "['/a/']"
+}
+
+test "Mutter's sessions carry a number" {
+    assert mutter_session_number(mutter_session(12).path) == .Some(12)
+    assert mutter_session_number("/org/gnome/Mutter/RemoteDesktop/Session/x") is .None
+}
+
+test "the command survives GNOME's and GVariant's quoting" {
+    assert toggle_command("/usr/bin/wigglet") == "'/usr/bin/wigglet' --toggle"
+    assert toggle_command("/home/o'neil/w") == "'/home/o'\\''neil/w' --toggle"
+    assert gvariant_string("a'b\\c") == "'a\\'b\\\\c'"
+}

@@ -59,10 +59,10 @@ test "Release.parse rejects non-release payloads" {
     assert Release.parse("not json") == .None
 }
 
-fn check(version: str) -> Result<CheckResult, CheckError> needs { HttpClient } { try fetch_latest_release(version) }
+fn check(version: str) -> Result<CheckResult, CheckError> needs { http.Client } { try fetch_latest_release(version) }
 
 test "fetch_latest_release compares with the running version" {
-    provide { CannedHttp(200, RELEASE) } {
+    provide { http.Client.Stub(canned(200, RELEASE)) } {
         assert check("1.2.0") == .Ok(.UpToDate)
         assert check("1.3.0") == .Ok(.UpToDate)
         assert check("1.1.9") is .Ok(.UpdateAvailable(_))
@@ -71,9 +71,9 @@ test "fetch_latest_release compares with the running version" {
 }
 
 test "fetch_latest_release reports failures" {
-    provide { CannedHttp(403, RELEASE) } { assert check("1.0.0") == .Err(.BadResponse) }
-    provide { CannedHttp(200, "{}") } { assert check("1.0.0") == .Err(.BadResponse) }
-    provide { CannedHttp(0, "") } { assert check("1.0.0") == .Err(.NetworkFailed) }
+    provide { http.Client.Stub(canned(403, RELEASE)) } { assert check("1.0.0") == .Err(.BadResponse) }
+    provide { http.Client.Stub(canned(200, "{}")) } { assert check("1.0.0") == .Err(.BadResponse) }
+    provide { http.Client.Stub(canned(0, "")) } { assert check("1.0.0") == .Err(.NetworkFailed) }
 }
 
 test "user agent names the release page only when it fits" {

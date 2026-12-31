@@ -10,32 +10,12 @@ pub struct Point { pub x: i32, pub y: i32 }
 pub shareable service MouseMover {
     fn position() -> Point
     fn move_to(target: Point)
+    /// Whether moves have any effect. The core asks again every now and then, because the user can
+    /// give or take the permission at any time.
+    fn state() -> PointerState
 }
-
-/// Mirrors the enabled state on the tray icon and tooltip, from any thread.
-pub shareable service TrayController {
-    fn set_enabled(enabled: bool)
-}
-
-/// Where the outcome of an update check is shown, from any thread; the latest text wins.
-pub shareable service UpdateDisplay {
-    /// Shows the row pinned at the top of the tray menu, or hides it for `.None`.
-    fn set_notice(text: Option<str>)
-    /// Sets the line beside "Check Now" in the settings window, or clears it for `.None`.
-    fn set_status(text: Option<str>)
-}
-
-/// A change other threads ask the interface to show.
-pub enum UiChange { Enabled { on: bool }, Notice { text: Option<str> }, Status { text: Option<str> } }
 
 /// Hands work to the thread that owns the interface; each back end has its own way to wake it.
 pub shareable service MainThread {
     fn post(move change: UiChange)
-}
-
-/// The tray and update displays of every back end: they only ever change on the main thread.
-pub layer PostedUi: TrayController, UpdateDisplay needs { MainThread } {
-    fn set_enabled(enabled: bool) { MainThread.post(.Enabled(enabled)) }
-    fn set_notice(text: Option<str>) { MainThread.post(.Notice(text.clone())) }
-    fn set_status(text: Option<str>) { MainThread.post(.Status(text.clone())) }
 }

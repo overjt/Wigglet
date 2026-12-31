@@ -8,6 +8,7 @@ pub shareable extern service CoreGraphics {
     priv fn mouse_event_create(source: u64, kind: u32, move at: CgPoint, button: u32) -> Option<Obj> = "CGEventCreateMouseEvent"
     priv fn event_post(tap: u32, event: Obj) = "CGEventPost"
     priv fn release(object: Obj) = "CFRelease"
+    fn may_post_events() -> bool = "CGPreflightPostEventAccess"
 }
 
 const CG_EVENT_MOUSE_MOVED: u32 = 5
@@ -27,4 +28,5 @@ pub layer Mouse: wigglet.MouseMover needs { CoreGraphics } {
         CoreGraphics.event_post(CG_HID_EVENT_TAP, event)
         CoreGraphics.release(event)
     }
+    fn state() -> wigglet.PointerState { if CoreGraphics.may_post_events() { .Ready } else { .NeedsPermission } }
 }

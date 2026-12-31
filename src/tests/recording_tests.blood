@@ -5,22 +5,21 @@ struct Recorded {
     moves: Vec<Point>
     /// Simulated pointer position. `move_to` updates it; a test sets it to act as the user.
     pointer: Point
-    tray: Vec<bool>
-    notices: Vec<Option<str>>
-    statuses: Vec<Option<str>>
+    pointer_state: PointerState
+    posted: Vec<UiChange>
 }
 
 service Recording {
     fn moves() -> Vec<Point>
     fn place_pointer(at: Point)
-    fn tray() -> Vec<bool>
-    fn notices() -> Vec<Option<str>>
-    fn statuses() -> Vec<Option<str>>
+    fn set_pointer_state(state: PointerState)
+    /// Everything the interface was told.
+    fn posted() -> Vec<UiChange>
 }
 
-layer Recorder: MouseMover, TrayController, UpdateDisplay, Recording {
+layer Recorder: MouseMover, MainThread, Recording {
     let log: std.sync.Shared<std.sync.Mutex<Recorded>> =
-        std.sync.Shared.new_mutex<Recorded>(Recorded { moves: [], pointer: Point { x: 0, y: 0 }, tray: [], notices: [], statuses: [] })
+        std.sync.Shared.new_mutex<Recorded>(Recorded { moves: [], pointer: Point { x: 0, y: 0 }, pointer_state: .Ready, posted: [] })
     fn position() -> Point { std.sync.Shared.with_mutex(log) { mut r => r.pointer } }
     fn move_to(target: Point) {
         std.sync.Shared.with_mutex(log) { mut r =>
@@ -28,22 +27,25 @@ layer Recorder: MouseMover, TrayController, UpdateDisplay, Recording {
             r.pointer = target
         }
     }
-    fn set_enabled(enabled: bool) { std.sync.Shared.with_mutex(log) { mut r => r.tray.push(enabled) } }
-    fn set_notice(text: Option<str>) { std.sync.Shared.with_mutex(log) { mut r => r.notices.push(text.clone()) } }
-    fn set_status(text: Option<str>) { std.sync.Shared.with_mutex(log) { mut r => r.statuses.push(text.clone()) } }
+    fn state() -> PointerState { std.sync.Shared.with_mutex(log) { mut r => r.pointer_state } }
+    fn post(move change: UiChange) {
+        std.sync.Shared.with_mutex(log) { mut r => r.posted.push(change.clone()) }
+    }
     fn moves() -> Vec<Point> { std.sync.Shared.with_mutex(log) { mut r => r.moves.clone() } }
     fn place_pointer(at: Point) { std.sync.Shared.with_mutex(log) { mut r => r.pointer = at } }
-    fn tray() -> Vec<bool> { std.sync.Shared.with_mutex(log) { mut r => r.tray.clone() } }
-    fn notices() -> Vec<Option<str>> { std.sync.Shared.with_mutex(log) { mut r => r.notices.clone() } }
-    fn statuses() -> Vec<Option<str>> { std.sync.Shared.with_mutex(log) { mut r => r.statuses.clone() } }
+    fn set_pointer_state(state: PointerState) { std.sync.Shared.with_mutex(log) { mut r => r.pointer_state = state } }
+    fn posted() -> Vec<UiChange> { std.sync.Shared.with_mutex(log) { mut r => r.posted.clone() } }
 }
 
-/// Answers every request with `status` and `body`, or fails like a dead network for status 0.
-layer CannedHttp(status: i64, body: str): HttpClient {
-    fn get(_url: str, _headers: Vec<HttpHeader>) -> HttpResponse fails { CheckError } {
-        if status == 0 { fail .NetworkFailed }
-        HttpResponse { status, body: std.bytes.Bytes.from_vec(std.bytes.of_str(body)) }
-    }
+/// What a client answers every request with: `status` and `body`, or a dead network for status 0.
+fn canned(status: u16, body: str) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty()
+    config.default_reply = .Some(if status == 0 {
+        http.StubReply.Err { kind: .Cancelled }
+    } else {
+        http.StubReply.Ok { status, body: std.bytes.of_str(body) }
+    })
+    config
 }
 
 fn within(p: Point, center: Point, r: i32) -> bool {

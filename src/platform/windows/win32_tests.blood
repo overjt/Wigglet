@@ -1,0 +1,8 @@
+namespace wigglet.windows
+
+test "the Win32 structures have the sizes Windows checks" {
+    assert std.mem.size_of<NotifyIconData>() == 976
+    assert std.mem.size_of<NonClientMetrics>() == 504
+    assert std.mem.size_of<WndClass>() == 72
+    assert std.mem.size_of<WindowMessage>() == 48
+}

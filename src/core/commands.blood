@@ -1,0 +1,86 @@
+/// One running copy, and the way to talk to it: a second `wigglet` hands its request to the first
+/// one and ends. macOS and Linux use a Unix socket; Windows sends a window message instead
+/// ([[wigglet.windows.send_command]]).
+namespace wigglet
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    /// `wigglet --toggle`, which people can bind to a key of their desktop.
+    Toggle
+    /// `wigglet` again: the user is looking for the application.
+    ShowSettings
+}
+
+const SOCKET_NAME: str = "wigglet.sock"
+const SOCKET_BACKLOG: i32 = 4
+/// Only the user may connect.
+const SOCKET_MODE: u32 = 0o600
+
+fn Command.code(c: Command) -> u8 {
+    match c {
+        .Toggle => 't'
+        .ShowSettings => 's'
+    }
+}
+
+fn command_from(code: u8) -> Option<Command> {
+    match code {
+        't' => .Some(.Toggle)
+        's' => .Some(.ShowSettings)
+        _ => .None
+    }
+}
+
+/// Where the running copy listens: the user's runtime directory if there is one, or beside the
+/// settings.
+pub fn command_socket(settings_dir: Option<str>) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(dir) { return .Some("$dir/$SOCKET_NAME") }
+    if settings_dir is .Some(dir) { .Some("$dir/$SOCKET_NAME") } else { .None }
+}
+
+/// Hands `command` to the copy that listens on `socket`; false when there is none.
+pub fn send_command(socket: str, command: Command) -> bool needs { std.sys.Unix, std.sys.Net } {
+    let sent = try deliver(socket, [command.code()])
+    sent.is_ok()
+}
+
+fn deliver(socket: str, bytes: [u8]) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(socket)?
+    let sent = try std.sys.Net.send(fd, bytes)
+    let closed = try std.sys.Net.close(move fd)
+    sent?
+    closed?
+}
+
+/// Passes on what other copies ask for until [[App.stop]] and [[wake_commands]]. Without a socket to
+/// listen on the application works all the same, so a failure ends this quietly.
+pub fn App.run_commands(a: App, socket: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, MainThread } {
+    // Nobody answered there when this copy started, so what is left is from one that crashed.
+    let _ = (try std.sys.Fs.remove(socket)).is_ok()
+    let opened = try std.sys.Unix.listen_with_mode(socket, SOCKET_BACKLOG, SOCKET_MODE)
+    let .Ok(listener) = move opened else { return }
+    // Stopped before anybody could be reached here, so [[wake_commands]] was not heard.
+    if a.is_running() { let _ = (try a.serve_commands(listener)).is_ok() }
+    let _ = (try std.sys.Net.close(move listener)).is_ok()
+    let _ = (try std.sys.Fs.remove(socket)).is_ok()
+}
+
+fn App.serve_commands(a: App, listener: std.os.Fd) needs { std.sys.Unix, std.sys.Net, MainThread } fails { std.sys.IoError } {
+    loop {
+        let fd = std.sys.Unix.accept(listener)?
+        let bytes = std.bytes.Bytes.new()
+        // A caller that hangs up asks for nothing.
+        let received = (try std.sys.Net.recv_upto(fd, mut bytes, 1)) == .Ok(1)
+        std.sys.Net.close(move fd)?
+        if received {
+            if command_from(bytes.byte(0)) is .Some(command) { MainThread.post(.Run(command)) }
+        } else if !a.is_running() {
+            return
+        }
+    }
+}
+
+/// Makes [[App.run_commands]] notice that the application stopped.
+fn wake_commands(socket: str) needs { std.sys.Unix, std.sys.Net } {
+    let _ = (try deliver(socket, [])).is_ok()
+}

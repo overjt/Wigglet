@@ -17,7 +17,18 @@ test "the hotkey does nothing before startup completes" {
             app.toggle()
             assert app.control.state.is_enabled()
         }
-        assert Recording.tray() == [true]
+        assert Recording.posted() == [.Enabled(true)]
+    }
+}
+
+test "every toggle is shown" {
+    provide { Recorder } {
+        with_app(Settings {}) { app =>
+            app.start()
+            app.toggle()
+            app.toggle()
+        }
+        assert Recording.posted() == [.Enabled(true), .Enabled(false)]
     }
 }
 
@@ -27,19 +38,57 @@ test "start_enabled turns the jiggler and the tray on" {
             app.start()
             assert app.control.state.is_enabled()
         }
-        assert Recording.tray() == [true]
+        assert Recording.posted() == [.Enabled(true)]
     }
 }
 
-test "applied settings are clamped and saved" {
-    provide { std.sys.Host } {
+test "dragging a slider applies every step and writes the settings once" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Test } {
         let tmp = std.r#test.TempDir.with_prefix("wigglet")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = settings_file_path(tmp.path())
         let app = App.new(Settings {}, .Some(tmp.path().clone()))
-        assert app.apply_settings(Settings { interval_ms: 5000, amplitude_px: 12 })
-        let want = Settings { interval_ms: 1000, amplitude_px: 12 }
-        assert app.settings() == want
-        assert Settings.load(tmp.path()) == want
+        for px in [6i32, 8, 10, 12] {
+            app.apply_settings(Settings { interval_ms: 5000, amplitude_px: px })
+            assert app.settings().amplitude_px == px
+            std.sys.Clock.Test.advance(std.time.millis(100))
+            app.save_settled_settings()
+            assert !std.sys.Fs.exists(file)?
+        }
+        std.sys.Clock.Test.advance(std.time.millis(450))
+        app.save_settled_settings()
+        assert Settings.load(tmp.path()) == Settings { interval_ms: 1000, amplitude_px: 12 }
+
+        std.sys.Fs.remove(file)?
+        app.save_settled_settings()
+        assert !std.sys.Fs.exists(file)?
+    }
+}
+
+test "the ticker reports a missing permission once, and at once when it matters" {
+    provide { std.sys.SystemFs, std.sys.Clock.Test, Recorder } {
+        let app = App.new(Settings {}, .None)
+        let ticker = Ticker { jiggler: Jiggler.new(42) }
+        ticker.step(app)
+        assert Recording.posted().is_empty()
+
+        // While disabled there is no hurry.
+        Recording.set_pointer_state(.NeedsPermission)
+        std.sys.Clock.Test.advance(std.time.millis(1_500))
+        ticker.step(app)
+        assert Recording.posted().is_empty()
+
+        app.control.state.set_enabled(true)
+        ticker.step(app)
+        ticker.step(app)
+        assert Recording.posted() == [.Pointer(.NeedsPermission)]
+
+        Recording.set_pointer_state(.Ready)
+        ticker.step(app)
+        assert Recording.posted().len() == 1
+        std.sys.Clock.Test.advance(std.time.millis(1_500))
+        ticker.step(app)
+        assert Recording.posted() == [.Pointer(.NeedsPermission), .Pointer(.Ready)]
     }
 }
 
@@ -59,28 +108,25 @@ test "the schedule keeps fixed multiples and resynchronizes when late" {
     }
 }
 
-test "a manual check that finds nothing shows a notice for six seconds" {
-    provide { Recorder, std.sys.Clock.Test, CannedHttp(200, RELEASE) } {
+test "a manual check that finds nothing says so for six seconds" {
+    provide { Recorder, std.sys.Clock.Test, http.Client.Stub(canned(200, RELEASE)) } {
         with_app(Settings {}) { app => app.check_for_updates("1.2.0", true) }
-        assert Recording.notices() == [.Some("Up to date"), .None]
-        assert Recording.statuses() == [.Some("You're up to date")]
+        assert Recording.posted() == [.Update(.Checking), .Update(.UpToDate), .Update(.Idle)]
         assert std.sys.Clock.now() == 6_000_000_000
     }
 }
 
 test "an automatic check stays quiet unless there is a new version" {
-    provide { Recorder, std.sys.Clock.Test, CannedHttp(0, "") } {
+    provide { Recorder, std.sys.Clock.Test, http.Client.Stub(canned(0, "")) } {
         with_app(Settings {}) { app => app.check_for_updates("1.2.0", false) }
-        assert Recording.notices().len() == 0
-        assert Recording.statuses().len() == 0
+        assert Recording.posted().is_empty()
     }
 }
 
 test "a new version is announced and stays" {
-    provide { Recorder, std.sys.Clock.Test, CannedHttp(200, RELEASE) } {
+    provide { Recorder, std.sys.Clock.Test, http.Client.Stub(canned(200, RELEASE)) } {
         with_app(Settings {}) { app => app.check_for_updates("1.0.0", true) }
-        assert Recording.notices() == [.Some("New version v1.2.0")]
-        assert Recording.statuses() == [.Some("New version v1.2.0 available")]
+        assert Recording.posted() == [.Update(.Checking), .Update(.Available("v1.2.0"))]
         assert std.sys.Clock.now() == 0
     }
 }

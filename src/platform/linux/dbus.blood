@@ -1,0 +1,71 @@
+/// D-Bus through GDBus, which GTK already loads. Arguments are written in GVariant's text format,
+/// so that a call reads like its documentation instead of a dozen builder calls.
+namespace wigglet.linux
+
+@repr(transparent) @derive(Copy)
+struct Bus { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+struct Variant { priv raw: u64 }
+
+@target(os: "linux")
+pub shareable extern service GDBus {
+    priv fn get(kind: i32, cancellable: u64, error: u64) -> Option<Bus> = "g_bus_get_sync"
+    priv fn unique_name(bus: Bus) -> std.ffi.CStr = "g_dbus_connection_get_unique_name"
+    priv fn call_async(bus: Bus, @ptr name: [u8], @ptr path: [u8], @ptr interface: [u8], @ptr method: [u8], arguments: Variant, reply: u64, flags: i32, timeout_ms: i32, cancellable: u64, done: std.ffi.CFn<fn(u64, u64, u64) -> ()>, data: u64) = "g_dbus_connection_call"
+    /// Without a function to call back the service is told not to answer.
+    priv fn send(bus: Bus, @ptr name: [u8], @ptr path: [u8], @ptr interface: [u8], @ptr method: [u8], arguments: Variant, reply: u64, flags: i32, timeout_ms: i32, cancellable: u64, done: u64, data: u64) = "g_dbus_connection_call"
+    priv fn finish(bus: Bus, result: u64, error: u64) -> Option<Variant> = "g_dbus_connection_call_finish"
+    priv fn call_wait(bus: Bus, @ptr name: [u8], @ptr path: [u8], @ptr interface: [u8], @ptr method: [u8], arguments: Variant, reply: u64, flags: i32, timeout_ms: i32, cancellable: u64, error: u64) -> Option<Variant> = "g_dbus_connection_call_sync"
+    priv fn subscribe(bus: Bus, sender: std.ffi.CStr, interface: std.ffi.CStr, member: std.ffi.CStr, path: u64, argument: Option<std.ffi.CStr>, flags: i32, handler: std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>, data: u64, destroy: u64) -> u32 = "g_dbus_connection_signal_subscribe"
+
+    priv fn parse(kind: u64, @ptr text: [u8], limit: u64, end: u64, error: u64) -> Option<Variant> = "g_variant_parse"
+    priv fn unref(value: Variant) = "g_variant_unref"
+    priv fn child(value: Variant, index: u64) -> Variant = "g_variant_get_child_value"
+    priv fn lookup(dictionary: Variant, key: std.ffi.CStr, kind: u64) -> Option<Variant> = "g_variant_lookup_value"
+    priv fn string(value: Variant, length: u64) -> std.ffi.CStr = "g_variant_get_string"
+    priv fn flag(value: Variant) -> i32 = "g_variant_get_boolean"
+    priv fn count(value: Variant) -> u64 = "g_variant_n_children"
+    priv fn number(value: Variant) -> u32 = "g_variant_get_uint32"
+    priv fn long_number(value: Variant) -> u64 = "g_variant_get_uint64"
+}
+
+const SESSION_BUS: i32 = 2
+const DEFAULT_TIMEOUT: i32 = -1
+
+/// One interface of one object of a service.
+struct Endpoint { name: str, path: str, interface: str }
+
+/// The arguments written as `text`; `.None` when that is not valid GVariant text.
+fn variant(text: str) -> Option<Variant> needs { GDBus } { GDBus.parse(0, c_text(text), 0, 0, 0) }
+
+/// Calls a method without waiting for, or caring about, its answer. From any thread.
+fn Bus.send(b: Bus, to: Endpoint, method: str, arguments: str) needs { GDBus } {
+    let .Some(values) = variant(arguments) else { return }
+    GDBus.send(b, c_text(to.name), c_text(to.path), c_text(to.interface), c_text(method), values, 0, 0, DEFAULT_TIMEOUT, 0, 0, 0)
+    GDBus.unref(values)
+}
+
+/// Calls a method and waits for its answer, which the caller owns. `.None` when the call fails.
+fn Bus.ask(b: Bus, to: Endpoint, method: str, arguments: str, timeout_ms: i32) -> Option<Variant> needs { GDBus } {
+    let .Some(values) = variant(arguments) else { return .None }
+    let answer = GDBus.call_wait(b, c_text(to.name), c_text(to.path), c_text(to.interface), c_text(method), values, 0, 0, timeout_ms, 0, 0)
+    GDBus.unref(values)
+    answer
+}
+
+/// The first of the values, a boolean.
+fn Variant.first_flag(v: Variant) -> bool needs { GDBus } {
+    let first = GDBus.child(v, 0)
+    let on = GDBus.flag(first) != 0
+    GDBus.unref(first)
+    on
+}
+
+/// The text under `key` of a dictionary.
+fn Variant.text_at(v: Variant, key: std.ffi.CStr) -> Option<str> needs { GDBus } {
+    let .Some(found) = GDBus.lookup(v, key, 0) else { return .None }
+    let text = try GDBus.string(found, 0).to_str()
+    GDBus.unref(found)
+    if text is .Ok(t) { .Some(t.clone()) } else { .None }
+}

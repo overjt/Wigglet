@@ -22,7 +22,7 @@ fi
 # the working tree stays as it is.
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-cp -R package.blood src "$STAGE/"
+cp -R package.blood package.lock src "$STAGE/"
 printf 'namespace wigglet\n\npub const BUILD_VERSION: str = "%s"\n' "$VERSION" > "$STAGE/src/version.blood"
 
 TARGET_ARGS=()
@@ -34,7 +34,7 @@ elif [ "${OS:-}" = Windows_NT ]; then
     EXT=".exe"
 fi
 
-# The oldest macOS that Blood 0.0.24 can target; build-macos-app.sh declares the same.
+# The oldest macOS that Blood 0.0.28 can target; build-macos-app.sh declares the same.
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.4}"
 
 OUT="$PWD/dist"

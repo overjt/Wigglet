@@ -20,14 +20,8 @@ pub fn JigglerControl.set_amplitude(c: JigglerControl, amplitude_px: i32) {
     c.amplitude.store(amplitude_px, .SeqCst)
 }
 
-/// Flips the state, mirrors it on the tray and returns it.
-pub fn JigglerControl.toggle_with_tray(c: JigglerControl) -> bool needs { TrayController } {
-    let enabled = c.state.toggle()
-    TrayController.set_enabled(enabled)
-    enabled
-}
-
 /// The part only the ticker thread touches.
+@derive(Copy)
 pub struct Jiggler {
     priv gen: Jitter
     /// Position the cursor stays around while enabled.

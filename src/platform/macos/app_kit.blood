@@ -34,9 +34,16 @@ shareable extern service AppKit {
     @objc("setTarget:") fn set_target(control: Obj, target: Obj)
     @objc("setAction:") fn set_action(control: Obj, action: Sel)
     @objc("setHidden:") fn set_hidden(item: Obj, flag: bool)
+    @objc("setAutoenablesItems:") fn set_autoenables(menu: Obj, flag: bool)
+    @objc("setTag:") fn set_tag(item: Obj, tag: i64)
+    @objc("tag") fn tag(item: Obj) -> i64
+    @objc("setKeyEquivalent:") fn set_key(item: Obj, key: Obj)
+    @objc("setKeyEquivalentModifierMask:") fn set_key_modifiers(item: Obj, mask: u64)
 
     @objc_class("NSWorkspace") fn workspace_class() -> Obj
     @objc("sharedWorkspace") fn workspace(cls: Obj) -> Obj
+    @objc_class("NSURL") fn url_class() -> Obj
+    @objc("URLWithString:") fn url(cls: Obj, text: Obj) -> Option<Obj>
     @objc("openURL:") fn open_url(workspace: Obj, url: Obj) -> bool
 
     @objc_class("NSAlert") fn alert_class() -> Obj
@@ -50,10 +57,7 @@ shareable extern service AppKit {
     fn init_window(raw: Obj, move content: CgRect, style: u64, backing: u64, defer_creation: bool) -> Obj
     @objc("setReleasedWhenClosed:") fn set_released_when_closed(window: Obj, flag: bool)
     @objc("setContentView:") fn set_content_view(window: Obj, view: Obj)
-    @objc("setAppearance:") fn set_appearance(window: Obj, appearance: Obj)
     @objc("makeKeyAndOrderFront:") fn show_window(window: Obj, sender: Option<Obj>)
-    @objc_class("NSAppearance") fn appearance_class() -> Obj
-    @objc("appearanceNamed:") fn appearance(cls: Obj, name: Obj) -> Option<Obj>
 
     @objc("initWithFrame:") fn init_view(raw: Obj, move frame: CgRect) -> Obj
     @objc("addSubview:") fn add_subview(view: Obj, child: Obj)
@@ -103,5 +107,6 @@ shareable extern service AppKit {
     @objc("mainAppService") fn login_item(cls: Obj) -> Obj
     @objc("status") fn login_item_status(service: Obj) -> i64
     @objc("registerAndReturnError:") fn register_login_item(service: Obj, error: u64) -> bool
+    @objc("openSystemSettingsLoginItems") fn open_login_items(cls: Obj)
     @objc("unregisterAndReturnError:") fn unregister_login_item(service: Obj, error: u64) -> bool
 }

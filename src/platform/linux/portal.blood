@@ -1,0 +1,584 @@
+/// The pointer and the shortcut of a Wayland session, where an application may neither move the
+/// pointer nor listen to keys by itself: the desktop's portals do both once the user agrees. GNOME
+/// has simpler ways, [[mutter]] and [[gnome_shortcut]], so this serves KDE Plasma and the others.
+///
+/// A portal answers in two parts. The method call only says whether the request was accepted; its
+/// outcome comes later, as a signal that names the request's token. [[request_ended]] takes the
+/// next step for each outcome. All of it runs on the main thread; only [[PortalMouse]] runs on the
+/// ticker's.
+namespace wigglet.linux
+
+const PORTAL: str = "org.freedesktop.portal.Desktop"
+const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+const REMOTE_DESKTOP: Endpoint = Endpoint { name: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.portal.RemoteDesktop" }
+const GLOBAL_SHORTCUTS: Endpoint = Endpoint { name: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.portal.GlobalShortcuts" }
+const REGISTRY: Endpoint = Endpoint { name: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.host.portal.Registry" }
+/// How long ago the user, or a portal, last moved or pressed anything. Only GNOME has it.
+const IDLE_MONITOR: Endpoint = Endpoint { name: "org.gnome.Mutter.IdleMonitor", path: "/org/gnome/Mutter/IdleMonitor/Core", interface: "org.gnome.Mutter.IdleMonitor" }
+
+/// The name of our desktop file, by which newer portals know the application.
+const APP_ID: str = "wigglet"
+const TOKEN_PREFIX: str = "wigglet_"
+const SHORTCUT_ID_PREFIX: str = "toggle-"
+const REGISTRY_TIMEOUT_MS: i32 = 2_000
+const IDLE_TIMEOUT_MS: i32 = 200
+/// The delay after which our own movement counts as idle time, and then some.
+const IDLE_SLACK_MS: u64 = 30
+
+/// Response codes: 0 is success, 1 a refusal by the user. This one is ours, for a call that failed.
+const RESPONSE_SUCCESS: u32 = 0
+const RESPONSE_CALL_FAILED: u32 = 1000
+const DEVICE_POINTER: u32 = 2
+
+const PHASE_CLOSED: i32 = 0
+const PHASE_ASKING: i32 = 1
+const PHASE_REFUSED: i32 = 2
+const PHASE_UNSUPPORTED: i32 = 3
+const PHASE_OPEN: i32 = 4
+
+/// The session that moves the pointer, shared by the main thread, which opens and
+/// closes it, and the ticker.
+struct PortalPointer {
+    bus: Option<Bus>
+    /// Our name on the bus as object paths spell it.
+    sender: str
+    /// The number of the session, 0 before the first.
+    session: std.sync.Atomic<u64>
+    phase: std.sync.Atomic<i32>
+    /// Whether the session is Mutter's own instead of the portal's.
+    is_mutter: std.sync.Atomic<bool>
+    /// Where the pointer would be had it started at 0, 0: a portal only takes relative motion and
+    /// never tells the position.
+    x: std.sync.Atomic<i32>
+    y: std.sync.Atomic<i32>
+    checked_at_ms: std.sync.Atomic<u64>
+    knows_idle: std.sync.Atomic<bool>
+}
+
+fn PortalPointer.new(bus: Option<Bus>) -> PortalPointer needs { GDBus } {
+    let sender = if bus is .Some(b) { sender_part(GDBus.unique_name(b).to_str() ?? "") } else { "" }
+    PortalPointer {
+        bus, sender
+        session: std.sync.Atomic.new<u64>(0)
+        phase: std.sync.Atomic.new<i32>(PHASE_CLOSED)
+        is_mutter: std.sync.Atomic.new<bool>(false)
+        x: std.sync.Atomic.new<i32>(0)
+        y: std.sync.Atomic.new<i32>(0)
+        checked_at_ms: std.sync.Atomic.new<u64>(0)
+        knows_idle: std.sync.Atomic.new<bool>(true)
+    }
+}
+
+/// `:1.42` as portals write it in object paths, `1_42`.
+fn sender_part(unique_name: str) -> str { unique_name.replace(":", "").replace(".", "_") }
+
+fn session_path(sender: str, session: u64) -> str { "$PORTAL_PATH/session/$sender/$TOKEN_PREFIX$session" }
+
+fn request_path(sender: str, serial: u64) -> str { "$PORTAL_PATH/request/$sender/$TOKEN_PREFIX$serial" }
+
+/// The number of the request or session that an object path ends with.
+fn token_number(path: str) -> Option<u64> {
+    let .Ok(slash) = try path.rfind("/") else { return .None }
+    let stripped = try path[slash + 1..path.len()].strip_prefix(TOKEN_PREFIX)
+    let .Ok(digits) = stripped else { return .None }
+    wigglet.integers.parse_u64(digits)
+}
+
+fn PortalPointer.is_open_mutter_session(p: PortalPointer, session: u64) -> bool {
+    p.is_mutter.load(.SeqCst) && p.phase.load(.SeqCst) == PHASE_OPEN && p.session.load(.SeqCst) == session
+}
+
+/// Moves the pointer by that much, without waiting for it.
+fn PortalPointer.move_by(p: PortalPointer, dx: i32, dy: i32) needs { GDBus } {
+    if p.phase.load(.SeqCst) != PHASE_OPEN { return }
+    let .Some(bus) = p.bus else { return }
+    let session = p.session.load(.SeqCst)
+    if p.is_mutter.load(.SeqCst) {
+        bus.send(mutter_session(session), "NotifyPointerMotionRelative", "(${dx}.0, ${dy}.0)")
+    } else {
+        bus.send(REMOTE_DESKTOP, "NotifyPointerMotion", "(objectpath '${session_path(p.sender, session)}', @a{sv} {}, ${dx}.0, ${dy}.0)")
+    }
+}
+
+/// The pointer of a Wayland session. While no session is open its moves only change the numbers.
+pub layer PortalMouse(pointer: std.sync.Shared<PortalPointer>): wigglet.MouseMover needs { GDBus, std.sys.Clock } {
+    fn position() -> wigglet.Point {
+        std.sync.Shared.with(pointer) { p =>
+            // The core takes any other position for the user's doing, and leaves the pointer alone.
+            if p.user_is_active() { let _ = p.x.fetch_add(1, .SeqCst) }
+            wigglet.Point { x: p.x.load(.SeqCst), y: p.y.load(.SeqCst) }
+        }
+    }
+    fn move_to(target: wigglet.Point) {
+        std.sync.Shared.with(pointer) { p =>
+            let dx = target.x - p.x.swap(target.x, .SeqCst)
+            let dy = target.y - p.y.swap(target.y, .SeqCst)
+            p.move_by(dx, dy)
+        }
+    }
+    fn state() -> wigglet.PointerState {
+        std.sync.Shared.with(pointer) { p => pointer_state(p.phase.load(.SeqCst)) }
+    }
+}
+
+fn pointer_state(phase: i32) -> wigglet.PointerState {
+    match phase {
+        PHASE_ASKING | PHASE_REFUSED => .NeedsPermission
+        PHASE_UNSUPPORTED => .Unsupported
+        _ => .Ready
+    }
+}
+
+/// Whether the user did anything since the last time this was asked. Our own movement comes right
+/// after that, so any idle time that is clearly shorter is the user's.
+fn PortalPointer.user_is_active(p: PortalPointer) -> bool needs { GDBus, std.sys.Clock } {
+    let .Some(bus) = p.bus else { return false }
+    if !p.knows_idle.load(.SeqCst) { return false }
+    let now = std.sys.Clock.now() / 1_000_000
+    let since_ms = now - p.checked_at_ms.swap(now, .SeqCst)
+    let .Some(answer) = bus.ask(IDLE_MONITOR, "GetIdletime", "()", IDLE_TIMEOUT_MS) else {
+        p.knows_idle.store(false, .SeqCst)
+        return false
+    }
+    let first = GDBus.child(answer, 0)
+    let idle_ms = GDBus.long_number(first)
+    GDBus.unref(first)
+    GDBus.unref(answer)
+    idle_ms + IDLE_SLACK_MS < since_ms
+}
+
+@derive(Copy, Eq)
+enum Step { CreatePointer, SelectDevices, StartPointer, CreateShortcuts, BindShortcuts }
+
+/// A request whose outcome has not come yet, and the session it is about.
+@derive(Copy)
+struct Request { serial: u64, step: Step, session: u64 }
+
+/// What the main thread keeps about the portals.
+struct Portals {
+    /// The last number given to a request or session.
+    serial: u64 = 0
+    requests: Vec<Request> = []
+    shortcut_session: u64 = 0
+    /// False once the desktop turned out not to have that portal.
+    has_shortcuts: bool = true
+    /// Set while the portal is gone, along with every session it had.
+    is_gone: bool = false
+}
+
+@derive(Copy)
+struct PortalCall { ui: u64, serial: u64 }
+
+@target(os: "linux")
+pub shareable extern service PortalCallbacks {
+    @c_symbol("wigglet_portal_called") priv fn called() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("wigglet_portal_response") priv fn response() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+    @c_symbol("wigglet_portal_closed") priv fn closed() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+    @c_symbol("wigglet_portal_changed") priv fn changed() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+    @c_symbol("wigglet_portal_owner") priv fn owner() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+    @c_symbol("wigglet_mutter_closed") priv fn mutter_closed() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+    @c_symbol("wigglet_screen_locked") priv fn screen_locked() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+    @c_symbol("wigglet_portal_activated") priv fn activated() -> std.ffi.CFn<fn(u64, u64, std.ffi.CStr, u64, u64, Variant, u64) -> ()>
+}
+
+/// Everything the main thread's portal work needs from the operating system.
+bundle PortalWork = { GDBus, PortalCallbacks, Gtk, MenuCallbacks }
+
+/// Files of ours, and programs of the desktop.
+bundle Files = { std.sys.Env, std.sys.Fs, std.sys.Process }
+
+fn portals_of(ui: u64) -> u64 { std.hot.with_box<Ui, u64>(ui) { u => u.portals } }
+
+fn with_pointer<R>(ui: u64, act: PortalPointer -> R) -> R {
+    let pointer = std.hot.with_box<Ui, std.sync.Shared<PortalPointer>>(ui) { u => u.pointer.share() }
+    defer std.sync.Shared.release(move pointer)
+    std.sync.Shared.with(pointer) { p => act(p) }
+}
+
+fn open_bus() -> Option<Bus> needs { GDBus } {
+    let .Some(bus) = GDBus.get(SESSION_BUS, 0, 0) else { return .None }
+    introduce(bus)
+    .Some(bus)
+}
+
+/// Tells the portal who we are. It fails without an installed desktop file and on older portals,
+/// and must come before any other call to the portal.
+fn introduce(bus: Bus) needs { GDBus } {
+    if bus.ask(REGISTRY, "Register", "('$APP_ID', @a{sv} {})", REGISTRY_TIMEOUT_MS) is .Some(answer) { GDBus.unref(answer) }
+}
+
+fn subscribe_to_desktop(ui: u64, bus: Bus) needs { GDBus, PortalCallbacks } {
+    let sender = c"org.freedesktop.portal.Desktop"
+    let _ = GDBus.subscribe(bus, sender, c"org.freedesktop.portal.Request", c"Response", 0, .None, 0, PortalCallbacks.response(), ui, 0)
+    let _ = GDBus.subscribe(bus, sender, c"org.freedesktop.portal.Session", c"Closed", 0, .None, 0, PortalCallbacks.closed(), ui, 0)
+    let _ = GDBus.subscribe(bus, sender, c"org.freedesktop.portal.GlobalShortcuts", c"Activated", 0, .None, 0, PortalCallbacks.activated(), ui, 0)
+    let _ = GDBus.subscribe(bus, sender, c"org.freedesktop.portal.GlobalShortcuts", c"ShortcutsChanged", 0, .None, 0, PortalCallbacks.changed(), ui, 0)
+    let _ = GDBus.subscribe(bus, c"org.freedesktop.DBus", c"org.freedesktop.DBus", c"NameOwnerChanged", 0, .Some(sender), 0, PortalCallbacks.owner(), ui, 0)
+    let _ = GDBus.subscribe(bus, c"org.gnome.Mutter.RemoteDesktop", c"org.gnome.Mutter.RemoteDesktop.Session", c"Closed", 0, .None, 0, PortalCallbacks.mutter_closed(), ui, 0)
+    let _ = GDBus.subscribe(bus, c"org.gnome.ScreenSaver", c"org.gnome.ScreenSaver", c"ActiveChanged", 0, .None, 0, PortalCallbacks.screen_locked(), ui, 0)
+}
+
+fn next_serial(ui: u64) -> u64 {
+    std.hot.with_box_mut<Portals, u64>(portals_of(ui)) { mut p =>
+        p.serial += 1
+        p.serial
+    }
+}
+
+fn request_text(serial: u64, arguments: str, options: str) -> str {
+    // In GVariant's text format a tuple of one ends in a comma.
+    let end = if arguments.is_empty() { "," } else { "" }
+    "($arguments{'handle_token': <'$TOKEN_PREFIX$serial'>$options}$end)"
+}
+
+/// Makes a request about `session`. `arguments` holds everything before the options, and `options`
+/// all of them but the token that names the request.
+fn request(ui: u64, to: Endpoint, method: str, step: Step, session: u64, arguments: str, options: str) needs { PortalWork, Files } {
+    let serial = next_serial(ui)
+    std.hot.with_box_mut<Portals, ()>(portals_of(ui)) { mut p => p.requests.push(Request { serial, step, session }) }
+    let text = request_text(serial, arguments, options)
+    let bus = with_pointer<Option<Bus>>(ui) { p => p.bus }
+    let values = variant(text)
+    if bus is .Some(b) {
+        if values is .Some(v) {
+            let call = std.hot.box_new<PortalCall>(PortalCall { ui, serial })
+            GDBus.call_async(b, c_text(to.name), c_text(to.path), c_text(to.interface), c_text(method), v, 0, 0, DEFAULT_TIMEOUT, 0, PortalCallbacks.called(), call)
+            GDBus.unref(v)
+            return
+        }
+    }
+    request_ended(ui, serial, RESPONSE_CALL_FAILED, .None)
+}
+
+/// The portal took the request, or could not be called at all.
+@target(os: "linux")
+@c_fn("wigglet_portal_called")
+fn portal_called(bus: u64, result: u64, call: u64) {
+    let PortalCall { ui, serial } = std.hot.box_into_inner<PortalCall>(call)
+    provide { std.sys.Host, PortalWork } {
+        if GDBus.finish(Bus { raw: bus }, result, 0) is .Some(answer) {
+            GDBus.unref(answer)
+        } else {
+            request_ended(ui, serial, RESPONSE_CALL_FAILED, .None)
+        }
+    }
+}
+
+@target(os: "linux")
+@c_fn("wigglet_portal_response")
+fn portal_response(_bus: u64, _sender: u64, path: std.ffi.CStr, _interface: u64, _signal: u64, values: Variant, ui: u64) {
+    let .Some(serial) = token_number(path.to_str() ?? "") else { return }
+    provide { std.sys.Host, PortalWork } {
+        let code = GDBus.child(values, 0)
+        let results = GDBus.child(values, 1)
+        request_ended(ui, serial, GDBus.number(code), .Some(results))
+        GDBus.unref(results)
+        GDBus.unref(code)
+    }
+}
+
+/// Takes the step after the request numbered `serial`.
+fn request_ended(ui: u64, serial: u64, code: u32, results: Option<Variant>) needs { PortalWork, Files } {
+    let found = std.hot.with_box_mut<Portals, Option<Request>>(portals_of(ui)) { mut p =>
+        let ended: Option<Request> = .None
+        for r in p.requests { if r.serial == serial { ended = .Some(r) } }
+        p.requests.retain({ r => r.serial != serial })
+        ended
+    }
+    let .Some(r) = found else { return }
+    let succeeded = code == RESPONSE_SUCCESS
+    match r.step {
+        .CreatePointer | .SelectDevices | .StartPointer => {
+            // The user may have turned the jiggler off, and with it this session, in the meantime.
+            if (with_pointer<bool>(ui) { p => p.session.load(.SeqCst) != r.session || p.phase.load(.SeqCst) != PHASE_ASKING }) { return }
+            if !succeeded {
+                pointer_refused(ui, r.step, code)
+            } else if r.step == .CreatePointer {
+                select_devices(ui, r.session)
+            } else if r.step == .SelectDevices {
+                request(ui, REMOTE_DESKTOP, "Start", .StartPointer, r.session, "objectpath '${session_of(ui, r.session)}', '', ", "")
+            } else {
+                pointer_started(ui, results)
+            }
+        }
+        .CreateShortcuts | .BindShortcuts => {
+            if (std.hot.with_box_mut<Portals, u64>(portals_of(ui)) { mut p => p.shortcut_session }) != r.session { return }
+            if r.step == .CreateShortcuts {
+                if succeeded { bind_shortcut(ui, r.session) } else { shortcuts_missing(ui) }
+            } else {
+                remember_refusal(ui, !succeeded)
+                if succeeded { show_assigned_keys(ui, results) } else { set_hotkey_state(ui, .NeedsSetup) }
+            }
+        }
+    }
+}
+
+fn session_of(ui: u64, session: u64) -> str { with_pointer<str>(ui) { p => session_path(p.sender, session) } }
+
+/// Opens or closes the pointer session to match the enabled state. GNOME shows an indicator while
+/// one is open, so it is only open while it is needed.
+fn sync_pointer(ui: u64, enabled: bool) needs { PortalWork, Files } {
+    let phase = with_pointer<i32>(ui) { p => p.phase.load(.SeqCst) }
+    if phase == PHASE_UNSUPPORTED { return }
+    if !enabled {
+        if phase != PHASE_CLOSED { close_pointer(ui) }
+        return
+    }
+    if phase != PHASE_CLOSED || open_mutter_pointer(ui) { return }
+    let session = next_serial(ui)
+    with_pointer<()>(ui) { p =>
+        p.session.store(session, .SeqCst)
+        p.phase.store(PHASE_ASKING, .SeqCst)
+    }
+    request(ui, REMOTE_DESKTOP, "CreateSession", .CreatePointer, session, "", ", 'session_handle_token': <'$TOKEN_PREFIX$session'>")
+}
+
+/// Whether GNOME takes care of the pointer, now or as soon as the screen is unlocked.
+fn open_mutter_pointer(ui: u64) -> bool needs { PortalWork } {
+    let .Some(bus) = with_pointer<Option<Bus>>(ui) { p => p.bus } else { return false }
+    let .Some(session) = open_mutter_session(bus) else { return screen_is_locked(bus) }
+    with_pointer<()>(ui) { p =>
+        p.session.store(session, .SeqCst)
+        p.is_mutter.store(true, .SeqCst)
+        p.phase.store(PHASE_OPEN, .SeqCst)
+    }
+    set_pointer_state(ui, .Ready)
+    true
+}
+
+fn close_pointer(ui: u64) needs { PortalWork, Files } {
+    let session = with_pointer<u64>(ui) { p =>
+        p.phase.store(PHASE_CLOSED, .SeqCst)
+        p.session.load(.SeqCst)
+    }
+    if (with_pointer<bool>(ui) { p => p.is_mutter.swap(false, .SeqCst) }) {
+        if (with_pointer<Option<Bus>>(ui) { p => p.bus }) is .Some(bus) { bus.send(mutter_session(session), "Stop", "()") }
+    } else {
+        close_session(ui, session)
+    }
+    set_pointer_state(ui, .Ready)
+}
+
+/// Ends `session` along with any question to the user that is still open about it.
+fn close_session(ui: u64, session: u64) needs { PortalWork, Files } {
+    let pending = std.hot.with_box<Portals, Vec<Request>>(portals_of(ui)) { p => p.requests.clone() }
+    for r in pending {
+        if r.session != session { continue }
+        let path = with_pointer<str>(ui) { p => request_path(p.sender, r.serial) }
+        let question = Endpoint { name: PORTAL.clone(), path, interface: "org.freedesktop.portal.Request" }
+        if (with_pointer<Option<Bus>>(ui) { p => p.bus }) is .Some(bus) { bus.send(question, "Close", "()") }
+    }
+    let to = Endpoint { name: PORTAL.clone(), path: session_of(ui, session), interface: "org.freedesktop.portal.Session" }
+    if (with_pointer<Option<Bus>>(ui) { p => p.bus }) is .Some(bus) { bus.send(to, "Close", "()") }
+}
+
+fn select_devices(ui: u64, session: u64) needs { PortalWork, Files } {
+    // Kept until the user revokes it, so the question comes only once.
+    let restore = if load_token(ui) is .Some(token) { ", 'restore_token': <'$token'>" } else { "" }
+    request(ui, REMOTE_DESKTOP, "SelectDevices", .SelectDevices, session, "objectpath '${session_of(ui, session)}', ",
+        ", 'types': <uint32 $DEVICE_POINTER>, 'persist_mode': <uint32 2>$restore")
+}
+
+fn pointer_started(ui: u64, results: Option<Variant>) needs { PortalWork, Files } {
+    let token: Option<str> = .None
+    let allowed = false
+    if results is .Some(values) {
+        token = values.text_at(c"restore_token")
+        if GDBus.lookup(values, c"devices", 0) is .Some(devices) {
+            allowed = GDBus.number(devices) & DEVICE_POINTER != 0
+            GDBus.unref(devices)
+        }
+    }
+    // Each token works once; the answer brings the next one.
+    save_token(ui, token)
+    with_pointer<()>(ui) { p => p.phase.store(if allowed { PHASE_OPEN } else { PHASE_REFUSED }, .SeqCst) }
+    set_pointer_state(ui, if allowed { .Ready } else { .NeedsPermission })
+}
+
+fn pointer_refused(ui: u64, step: Step, code: u32) needs { PortalWork, Files } {
+    let missing = step == .CreatePointer && code == RESPONSE_CALL_FAILED
+    let phase = if missing { PHASE_UNSUPPORTED } else { PHASE_REFUSED }
+    with_pointer<()>(ui) { p => p.phase.store(phase, .SeqCst) }
+    set_pointer_state(ui, pointer_state(phase))
+}
+
+/// The user stopped the session from the desktop's own indicator, or the portal went away.
+@target(os: "linux")
+@c_fn("wigglet_portal_closed")
+fn portal_closed(_bus: u64, _sender: u64, path: std.ffi.CStr, _interface: u64, _signal: u64, _values: Variant, ui: u64) {
+    let .Some(session) = token_number(path.to_str() ?? "") else { return }
+    let ours = with_pointer<bool>(ui) { p => !p.is_mutter.load(.SeqCst) && p.session.load(.SeqCst) == session && p.phase.load(.SeqCst) != PHASE_CLOSED }
+    if !ours { return }
+    with_pointer<()>(ui) { p => p.phase.store(PHASE_REFUSED, .SeqCst) }
+    provide { std.sys.Host, PortalWork } { set_pointer_state(ui, .NeedsPermission) }
+}
+
+/// Asks the desktop for the shortcut in the settings, in a new session.
+fn open_shortcuts(ui: u64) needs { PortalWork, Files } {
+    let old = std.hot.with_box_mut<Portals, u64>(portals_of(ui)) { mut p => p.shortcut_session }
+    if old != 0 { close_session(ui, old) }
+    let session = next_serial(ui)
+    std.hot.with_box_mut<Portals, ()>(portals_of(ui)) { mut p => p.shortcut_session = session }
+    request(ui, GLOBAL_SHORTCUTS, "CreateSession", .CreateShortcuts, session, "", ", 'session_handle_token': <'$TOKEN_PREFIX$session'>")
+}
+
+fn bind_shortcut(ui: u64, session: u64) needs { PortalWork, Files } {
+    let hotkey = current_hotkey(ui)
+    let trigger = portal_trigger(hotkey)
+    let shortcut = "('${shortcut_id(hotkey)}', {'description': <'Turn Wigglet on or off'>, 'preferred_trigger': <'$trigger'>})"
+    request(ui, GLOBAL_SHORTCUTS, "BindShortcuts", .BindShortcuts, session, "objectpath '${session_of(ui, session)}', [$shortcut], '', ", "")
+}
+
+/// Desktops remember the keys of each id and then ignore the ones we prefer, so another choice in
+/// the settings needs another id.
+fn shortcut_id(h: wigglet.Hotkey) -> str { "$SHORTCUT_ID_PREFIX${h.to_text().lower()}" }
+
+/// The shortcut in the notation of the XDG shortcuts specification.
+fn portal_trigger(h: wigglet.Hotkey) -> str {
+    let text = ""
+    if h.has(wigglet.MOD_CTRL) { text.push("CTRL+") }
+    if h.has(wigglet.MOD_ALT) { text.push("ALT+") }
+    if h.has(wigglet.MOD_SHIFT) { text.push("SHIFT+") }
+    if h.has(wigglet.MOD_SUPER) { text.push("LOGO+") }
+    "$text${wigglet.key_name(h.key_index()).lower()}"
+}
+
+/// The keys the desktop chose for our shortcut, out of the list a portal tells: empty when it chose
+/// none, `.None` when it does not say.
+fn assigned_keys(shortcuts: Variant, id: str) -> Option<str> needs { GDBus } {
+    let keys: Option<str> = .None
+    for i in 0..GDBus.count(shortcuts) {
+        let shortcut = GDBus.child(shortcuts, i)
+        let name = GDBus.child(shortcut, 0)
+        let details = GDBus.child(shortcut, 1)
+        if (GDBus.string(name, 0).to_str() ?? "") == id { keys = details.text_at(c"trigger_description") }
+        GDBus.unref(details)
+        GDBus.unref(name)
+        GDBus.unref(shortcut)
+    }
+    keys
+}
+
+/// Desktops may choose other keys than the ones we prefer, or, like Hyprland, leave it to the user
+/// to bind some.
+fn show_keys(ui: u64, keys: Option<str>) needs { Gtk, std.sys.Env } {
+    let assigned = if keys is .Some(k) { !k.trim().is_empty() } else { std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") is .None }
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.assigned_keys = if assigned { keys.clone() } else { .None } }
+    set_hotkey_state(ui, if assigned { .Ready } else { .Manual })
+}
+
+fn show_assigned_keys(ui: u64, results: Option<Variant>) needs { GDBus, Gtk, std.sys.Env } {
+    let keys: Option<str> = .None
+    if results is .Some(values) {
+        if GDBus.lookup(values, c"shortcuts", 0) is .Some(shortcuts) {
+            keys = assigned_keys(shortcuts, shortcut_id(current_hotkey(ui)))
+            GDBus.unref(shortcuts)
+        }
+    }
+    show_keys(ui, keys)
+}
+
+/// The user chose other keys in the desktop's settings.
+@target(os: "linux")
+@c_fn("wigglet_portal_changed")
+fn portal_shortcuts_changed(_bus: u64, _sender: u64, _path: std.ffi.CStr, _interface: u64, _signal: u64, values: Variant, ui: u64) {
+    provide { std.sys.Host, GDBus, Gtk } {
+        let shortcuts = GDBus.child(values, 1)
+        let keys = assigned_keys(shortcuts, shortcut_id(current_hotkey(ui)))
+        GDBus.unref(shortcuts)
+        if keys is .Some(_) { show_keys(ui, keys) }
+    }
+}
+
+/// The portal ended or started. One that starts again knows nothing of our sessions.
+@target(os: "linux")
+@c_fn("wigglet_portal_owner")
+fn portal_owner_changed(_bus: u64, _sender: u64, _path: std.ffi.CStr, _interface: u64, _signal: u64, values: Variant, ui: u64) {
+    provide { std.sys.Host, PortalWork } {
+        let owner = GDBus.child(values, 2)
+        let is_gone = (GDBus.string(owner, 0).to_str() ?? "").is_empty()
+        GDBus.unref(owner)
+        let returned = std.hot.with_box_mut<Portals, bool>(portals_of(ui)) { mut p =>
+            let was_gone = p.is_gone
+            p.is_gone = is_gone
+            was_gone && !is_gone
+        }
+        if returned { reopen_sessions(ui) }
+    }
+}
+
+fn reopen_sessions(ui: u64) needs { PortalWork, Files } {
+    let (uses_shortcuts, had) = std.hot.with_box_mut<Portals, (bool, bool)>(portals_of(ui)) { mut p =>
+        p.requests.clear()
+        let had = p.shortcut_session != 0
+        p.shortcut_session = 0
+        (p.has_shortcuts, had)
+    }
+    if (with_pointer<Option<Bus>>(ui) { p => p.bus }) is .Some(bus) { introduce(bus) }
+    if uses_shortcuts && had && !shortcut_was_refused(ui) { open_shortcuts(ui) }
+    let lost_pointer = with_pointer<bool>(ui) { p => !p.is_mutter.load(.SeqCst) && p.phase.load(.SeqCst) != PHASE_UNSUPPORTED }
+    if lost_pointer {
+        with_pointer<()>(ui) { p => p.phase.store(PHASE_CLOSED, .SeqCst) }
+        sync_pointer(ui, current_status(ui).enabled)
+    }
+}
+
+@target(os: "linux")
+@c_fn("wigglet_portal_activated")
+fn portal_activated(_bus: u64, _sender: u64, _path: std.ffi.CStr, _interface: u64, _signal: u64, values: Variant, ui: u64) {
+    provide { GDBus, Gtk, MenuCallbacks } {
+        let id = GDBus.child(values, 1)
+        if (GDBus.string(id, 0).to_str() ?? "") == shortcut_id(current_hotkey(ui)) { toggle(ui) }
+        GDBus.unref(id)
+    }
+}
+
+/// The token that opens the next pointer session without asking the user again.
+const TOKEN_FILE: str = "pointer-token"
+/// Exists once the user refused the shortcut, so that it is not asked for at every start.
+const REFUSAL_FILE: str = "shortcut-refused"
+fn state_file(ui: u64, name: str) -> Option<str> {
+    let dir = with_app<Option<str>>(ui) { app => app.settings_dir() }
+    if dir is .Some(d) { .Some("$d/$name") } else { .None }
+}
+
+/// A token as it may stand between quotes in the text of a call.
+fn is_token(text: str) -> bool {
+    let bytes: [u8] = text
+    for b in bytes {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_') { return false }
+    }
+    bytes.len() > 0
+}
+
+fn load_token(ui: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = state_file(ui, TOKEN_FILE) else { return .None }
+    let read = try std.sys.Fs.read_regular_bounded(path, 256)
+    let .Ok(bytes) = read else { return .None }
+    let text = std.text.from_utf8_lossy(bytes)
+    if is_token(text) { .Some(text) } else { .None }
+}
+
+/// Keeps `token`, or removes the one that was used up.
+fn save_token(ui: u64, token: Option<str>) needs { std.sys.Fs } {
+    let .Some(path) = state_file(ui, TOKEN_FILE) else { return }
+    if token is .Some(text) {
+        let _ = (try std.sys.Fs.write_atomic(path, text)).is_ok()
+    } else {
+        let _ = (try std.sys.Fs.remove(path)).is_ok()
+    }
+}
+
+fn shortcut_was_refused(ui: u64) -> bool needs { std.sys.Fs } {
+    let .Some(path) = state_file(ui, REFUSAL_FILE) else { return false }
+    std.sys.Fs.exists(path) ?? false
+}
+
+fn remember_refusal(ui: u64, refused: bool) needs { std.sys.Fs } {
+    let .Some(path) = state_file(ui, REFUSAL_FILE) else { return }
+    if refused {
+        let _ = (try std.sys.Fs.write_atomic(path, "")).is_ok()
+    } else {
+        let _ = (try std.sys.Fs.remove(path)).is_ok()
+    }
+}

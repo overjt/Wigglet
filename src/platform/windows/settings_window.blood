@@ -1,5 +1,5 @@
-/// The Win32 settings window: dark, scaled for the monitor's DPI, and only ever hidden once it
-/// exists. Every control applies and saves the settings at once. Everything here runs on the main
+/// The Win32 settings window: light or dark like other programs, scaled for the display, and only
+/// ever hidden once it exists. Every control applies the settings at once. Everything here runs on the main
 /// thread.
 namespace wigglet.windows
 
@@ -14,6 +14,8 @@ const WS_CHILD: u32 = 0x40000000
 const WS_TABSTOP: u32 = 0x00010000
 const BS_AUTOCHECKBOX: u32 = 3
 const CBS_DROPDOWNLIST: u32 = 3
+const WS_VSCROLL: u32 = 0x00200000
+const COMBO_STYLE: u32 = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST
 const TBS_AUTOTICKS: u32 = 1
 
 const WM_CLOSE: u32 = 0x0010
@@ -31,7 +33,6 @@ const TBM_SETPOS: u32 = 0x0405
 const TBM_SETRANGE: u32 = 0x0406
 const BN_CLICKED: u64 = 0
 const CBN_SELCHANGE: u64 = 1
-const TB_ENDTRACK: u64 = 8
 
 const ID_INTERVAL: i32 = 101
 const ID_AMPLITUDE: i32 = 102
@@ -43,10 +44,27 @@ const ID_START_ENABLED: i32 = 107
 const ID_INTERVAL_VALUE: i32 = 108
 const ID_AMPLITUDE_VALUE: i32 = 109
 const ID_STATUS: i32 = 110
+const ID_HOTKEY_MODIFIERS: i32 = 111
+const ID_HOTKEY_KEY: i32 = 112
 const ID_NONE: i32 = 0
 
-const COLOR_BACKGROUND: u32 = 0x202020
-const COLOR_TEXT: u32 = 0xE6E6E6
+struct Palette { background: u32, text: u32, control_theme: str, dark_title_bar: u32 }
+
+fn palette(light: bool) -> Palette {
+    if light {
+        Palette { background: 0xF3F3F3, text: 0x1A1A1A, control_theme: "Explorer", dark_title_bar: 0 }
+    } else {
+        Palette { background: 0x202020, text: 0xE6E6E6, control_theme: "DarkMode_Explorer", dark_title_bar: 1 }
+    }
+}
+
+/// The controls that have a theme of their own.
+const THEMED: [i32; 10] = [
+    ID_INTERVAL, ID_AMPLITUDE, ID_CHECK_UPDATES, ID_CHECK_HOURS, ID_CHECK_NOW
+    ID_AUTOSTART, ID_START_ENABLED, ID_STATUS, ID_HOTKEY_MODIFIERS, ID_HOTKEY_KEY
+]
+/// `GCLP_HBRBACKGROUND`
+const CLASS_BACKGROUND: i32 = -10
 const DARK_TITLE_BAR: u32 = 20
 const SPI_GETNONCLIENTMETRICS: u32 = 0x0029
 const FONT_WEIGHT_BOLD: i32 = 700
@@ -55,7 +73,7 @@ const SW_HIDE: i32 = 0
 const SW_SHOW: i32 = 5
 
 @derive(Copy)
-struct SettingsWindow { window: Handle, background: Handle }
+struct SettingsWindow { window: Handle, background: Handle, light: bool }
 
 @target(os: "windows")
 pub shareable extern service SettingsCallbacks {
@@ -72,7 +90,8 @@ struct Area { x: i32, y: i32, w: i32, h: i32 }
 /// Builds the hidden window; `ui` is the [[Ui]] box its procedure works on.
 fn SettingsWindow.build(instance: Handle, owner: Handle, ui: u64) -> Option<SettingsWindow> needs { Win32, SettingsCallbacks } {
     let _ = Win32.init_common_controls(CommonControls { classes: COMMON_CONTROL_CLASSES })
-    let .Some(background) = Win32.create_brush(COLOR_BACKGROUND) else { return .None }
+    let light = apps_are_light()
+    let .Some(background) = Win32.create_brush(palette(light).background) else { return .None }
     let class = WndClass {
         procedure: SettingsCallbacks.procedure().raw()
         instance
@@ -87,7 +106,6 @@ fn SettingsWindow.build(instance: Handle, owner: Handle, ui: u64) -> Option<Sett
         scaled(BASE_WIDTH, scale), scaled(BASE_HEIGHT, scale), .None, 0, instance, 0)
     let .Some(window) = created else { return .None }
     let _ = Win32.set_window_long(window, USER_DATA, ui)
-    let _ = Win32.set_window_attribute(window, DARK_TITLE_BAR, 1, 4)
 
     let metrics = NonClientMetrics {}
     let font: Option<Handle> = .None
@@ -97,10 +115,33 @@ fn SettingsWindow.build(instance: Handle, owner: Handle, ui: u64) -> Option<Sett
         bold = Win32.create_font(LogFont { weight: FONT_WEIGHT_BOLD, ..metrics.message_font })
     }
     Builder { window, instance, scale, font }.add_controls(bold)
-    let w = SettingsWindow { window, background }
+    let w = SettingsWindow { window, background, light }
+    w.paint()
     w.set_range(ID_INTERVAL, wigglet.MIN_INTERVAL_MS.to_i64(), wigglet.MAX_INTERVAL_MS.to_i64())
     w.set_range(ID_AMPLITUDE, wigglet.MIN_AMPLITUDE_PX.to_i64(), wigglet.MAX_AMPLITUDE_PX.to_i64())
     .Some(w)
+}
+
+/// Gives the title bar and the controls the colors of the window.
+fn SettingsWindow.paint(w: SettingsWindow) needs { Win32 } {
+    let colors = palette(w.light)
+    let _ = Win32.set_window_attribute(w.window, DARK_TITLE_BAR, colors.dark_title_bar, 4)
+    for id in THEMED {
+        if Win32.control(w.window, id) is .Some(control) { let _ = Win32.set_theme(control, wide(colors.control_theme), 0) }
+    }
+    let _ = Win32.invalidate(w.window, 0, 1)
+}
+
+/// Follows a change between light and dark; `w` itself when there was none.
+fn SettingsWindow.follow_theme(w: SettingsWindow) -> SettingsWindow needs { Win32 } {
+    let light = apps_are_light()
+    if light == w.light { return w }
+    let .Some(background) = Win32.create_brush(palette(light).background) else { return w }
+    let _ = Win32.set_class_long(w.window, CLASS_BACKGROUND, background.raw)
+    let _ = Win32.delete_object(w.background)
+    let changed = SettingsWindow { background, light, ..w }
+    changed.paint()
+    changed
 }
 
 fn scaled(length: i32, scale: f64) -> i32 { (length.to_f64() * scale).to_i32() }
@@ -124,7 +165,7 @@ fn Builder.add_controls(b: Builder, bold: Option<Handle>) needs { Win32 } {
     b.add_checkbox(wigglet.config.SETTINGS_CHECK_UPDATES, ID_CHECK_UPDATES, Area { x: pad, y: 154, w: 380, h: 22 })
     b.add_label(wigglet.config.SETTINGS_CHECK_INTERVAL, ID_NONE, Area { x: pad, y: 184, w: label_w, h: 20 })
     // The height includes the opened list.
-    let combo = b.add("COMBOBOX", "", WS_TABSTOP | CBS_DROPDOWNLIST, ID_CHECK_HOURS, Area { x: pad + label_w, y: 180, w: 100, h: 200 })
+    let combo = b.add("COMBOBOX", "", COMBO_STYLE, ID_CHECK_HOURS, Area { x: pad + label_w, y: 180, w: 100, h: 200 })
     if combo is .Some(list) {
         for hours in wigglet.CHECK_HOURS { let _ = Win32.send_text(list, CB_ADDSTRING, 0, wide("$hours h")) }
     }
@@ -134,6 +175,13 @@ fn Builder.add_controls(b: Builder, bold: Option<Handle>) needs { Win32 } {
     heading.add_label(wigglet.config.SETTINGS_GROUP_GENERAL, ID_NONE, Area { x: pad, y: 254, w: 300, h: 20 })
     b.add_checkbox(wigglet.config.SETTINGS_AUTOSTART, ID_AUTOSTART, Area { x: pad, y: 284, w: 380, h: 22 })
     b.add_checkbox(wigglet.config.SETTINGS_START_ENABLED, ID_START_ENABLED, Area { x: pad, y: 312, w: 380, h: 22 })
+    b.add_label(wigglet.config.SETTINGS_HOTKEY, ID_NONE, Area { x: pad, y: 348, w: label_w, h: 20 })
+    if b.add("COMBOBOX", "", COMBO_STYLE, ID_HOTKEY_MODIFIERS, Area { x: pad + label_w, y: 344, w: 130, h: 200 }) is .Some(list) {
+        for m in wigglet.MODIFIER_CHOICES { let _ = Win32.send_text(list, CB_ADDSTRING, 0, wide(wigglet.modifiers_label(m))) }
+    }
+    if b.add("COMBOBOX", "", COMBO_STYLE, ID_HOTKEY_KEY, Area { x: pad + label_w + 138, y: 344, w: 60, h: 300 }) is .Some(list) {
+        for i in 0..wigglet.KEY_CHOICES { let _ = Win32.send_text(list, CB_ADDSTRING, 0, wide(wigglet.key_name(i))) }
+    }
 }
 
 fn Builder.add(b: Builder, class: str, text: str, style: u32, id: i32, at: Area) -> Option<Handle> needs { Win32 } {
@@ -143,7 +191,6 @@ fn Builder.add(b: Builder, class: str, text: str, style: u32, id: i32, at: Area)
         .Some(b.window), id.to_u64(), b.instance, 0)
     let .Some(control) = created else { return .None }
     if b.font is .Some(font) { let _ = Win32.send(control, WM_SETFONT, font.raw, 0) }
-    let _ = Win32.set_theme(control, wide("DarkMode_Explorer"), 0)
     .Some(control)
 }
 
@@ -187,6 +234,8 @@ fn SettingsWindow.show(w: SettingsWindow, s: wigglet.Settings) needs { Win32 } {
     let _ = w.send(ID_CHECK_HOURS, CB_SETCURSEL, wigglet.check_hours_index(s.check_interval_hours), 0)
     w.set_checked(ID_AUTOSTART, autostart_enabled())
     w.set_checked(ID_START_ENABLED, s.start_enabled)
+    let _ = w.send(ID_HOTKEY_MODIFIERS, CB_SETCURSEL, s.hotkey.modifiers_index(), 0)
+    let _ = w.send(ID_HOTKEY_KEY, CB_SETCURSEL, s.hotkey.key_index(), 0)
     w.show_values()
     let _ = Win32.show_window(w.window, SW_SHOW)
     let _ = Win32.set_foreground(w.window)
@@ -197,8 +246,8 @@ fn SettingsWindow.show_values(w: SettingsWindow) needs { Win32 } {
     w.set_text(ID_AMPLITUDE_VALUE, "${w.send(ID_AMPLITUDE, TBM_GETPOS, 0, 0)} px")
 }
 
-/// The settings the controls show, after bringing the registry in line with the autostart box.
-fn SettingsWindow.read(w: SettingsWindow) -> wigglet.Settings needs { Win32, std.sys.Process } {
+/// `s` with what the controls show, after bringing the registry in line with the autostart box.
+fn SettingsWindow.read(w: SettingsWindow, s: wigglet.Settings) -> wigglet.Settings needs { Win32, std.sys.Process } {
     let autostart = w.is_checked(ID_AUTOSTART)
     if autostart != autostart_enabled() && !set_autostart(autostart) {
         // The registry could not be changed; keep the checkbox honest.
@@ -212,25 +261,36 @@ fn SettingsWindow.read(w: SettingsWindow) -> wigglet.Settings needs { Win32, std
         check_interval_hours: wigglet.check_hours_at(w.send(ID_CHECK_HOURS, CB_GETCURSEL, 0, 0))
         autostart
         start_enabled: w.is_checked(ID_START_ENABLED)
+        hotkey: s.hotkey.choose(w.send(ID_HOTKEY_MODIFIERS, CB_GETCURSEL, 0, 0), w.send(ID_HOTKEY_KEY, CB_GETCURSEL, 0, 0))
     }
 }
 
-fn apply_controls(ui: u64, w: SettingsWindow) needs { Win32, std.sys.Process, std.sys.Fs } {
-    let s = w.read()
-    with_app(ui) { app =>
-        let _ = app.apply_settings(s)
+/// Applies what the controls show. Sliders report every step of a drag, so those leave the
+/// registry alone.
+fn apply_controls(ui: u64, w: SettingsWindow, only_sliders: bool) needs { Win32, std.sys.Process, std.sys.Clock } {
+    with_app<()>(ui) { app =>
+        let s = app.settings()
+        app.apply_settings(if only_sliders {
+            wigglet.Settings {
+                interval_ms: w.send(ID_INTERVAL, TBM_GETPOS, 0, 0).to_u64()
+                amplitude_px: w.send(ID_AMPLITUDE, TBM_GETPOS, 0, 0).to_i32()
+                ..s
+            }
+        } else {
+            w.read(s)
+        })
     }
 }
 
 /// A control reported `code`, the high word of its `WM_COMMAND`.
-fn control_command(ui: u64, w: SettingsWindow, id: i32, code: u64) needs { Win32, std.sys.Process, std.sys.Fs } {
+fn control_command(ui: u64, w: SettingsWindow, id: i32, code: u64) needs { Win32, std.sys.Process, std.sys.Clock } {
     if code == BN_CLICKED && id == ID_CHECK_NOW {
-        w.set_text(ID_STATUS, wigglet.config.STATUS_CHECKING)
-        with_app(ui) { app => app.request_update_check() }
+        with_app<()>(ui) { app => app.request_update_check() }
     } else if code == BN_CLICKED && (id == ID_CHECK_UPDATES || id == ID_AUTOSTART || id == ID_START_ENABLED) {
-        apply_controls(ui, w)
-    } else if code == CBN_SELCHANGE && id == ID_CHECK_HOURS {
-        apply_controls(ui, w)
+        apply_controls(ui, w, false)
+    } else if code == CBN_SELCHANGE {
+        apply_controls(ui, w, false)
+        if id != ID_CHECK_HOURS { bind_hotkey(ui) }
     }
 }
 
@@ -244,14 +304,17 @@ fn settings_procedure(window: Handle, message: u32, wparam: u64, lparam: i64) ->
         let .Some(w) = open else { return Win32.default_procedure(window, message, wparam, lparam) }
         match message {
             WM_CTLCOLORSTATIC => {
-                let _ = Win32.set_text_color(wparam, COLOR_TEXT)
-                let _ = Win32.set_background_color(wparam, COLOR_BACKGROUND)
+                let _ = Win32.set_text_color(wparam, palette(w.light).text)
+                let _ = Win32.set_background_color(wparam, palette(w.light).background)
                 return w.background.raw.to_i64()
             }
             WM_HSCROLL => {
                 w.show_values()
-                // Apply once a drag or key press ends, not for every step on the way.
-                if wparam & 0xFFFF == TB_ENDTRACK { apply_controls(ui, w) }
+                apply_controls(ui, w, true)
+            }
+            WM_SETTINGCHANGE => {
+                let changed = w.follow_theme()
+                std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.settings = .Some(changed) }
             }
             WM_COMMAND => control_command(ui, w, (wparam & 0xFFFF).to_i32(), wparam >> 16 & 0xFFFF)
             WM_CLOSE => { let _ = Win32.show_window(window, SW_HIDE) }

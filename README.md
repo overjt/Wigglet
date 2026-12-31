@@ -8,10 +8,10 @@ Wigglet is a lightweight mouse jiggler for macOS, Windows and Linux. It keeps yo
 
 - 🖱️ Prevents screen lock by simulating imperceptible mouse movements
 - 🎯 System tray integration for easy access
-- ⌨️ Global keyboard shortcut toggle (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere)
+- ⌨️ Global keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere; you can change it)
 - ⚙️ Settings window (interval, amplitude, updates, autostart) with live apply
 - 🔔 Update checks against GitHub Releases, fully disableable
-- 🔄 Cross-platform support (Linux, macOS, Windows)
+- 🔄 Cross-platform support (Linux on X11 and Wayland, macOS, Windows)
 
 ## Installation
 
@@ -46,8 +46,13 @@ it at startup; grant it under **System Settings → Privacy & Security**:
   let it control your entire Mac.
 - Earlier versions: **Accessibility**. Turn Wigglet on.
 
-Since builds are ad-hoc signed, grant it again after each update: remove
-Wigglet from the list and add it back.
+While the permission is missing, the menu shows "Allow Wigglet to move the
+pointer...".
+
+Up to version 2.1.0 releases are ad-hoc signed, so macOS forgets the permission
+with each update: remove Wigglet from the list and add it back. The same goes
+for your own builds, unless you sign them with a certificate of yours (see
+[Signing macOS builds](#signing-macos-builds)).
 
 ### Linux
 
@@ -67,11 +72,26 @@ The AppImage needs no installation and brings its own libraries. "Start at
 login" remembers where the file is, so tick it again after moving or replacing
 the AppImage.
 
-There is also a bare executable, `wigglet-*-linux-amd64` or `-arm64`. It requires X11, GTK3, libayatana-appindicator and libcurl at runtime (`libx11-6`, `libxtst6`, `libgtk-3-0`, `libayatana-appindicator3-1`, `libcurl4` or equivalents).
+There is also a bare executable, `wigglet-*-linux-amd64` or `-arm64`. It requires X11 and XCB, GTK3 and libayatana-appindicator at runtime (`libx11-6`, `libxcb1`, `libxtst6`, `libgtk-3-0`, `libayatana-appindicator3-1` or equivalents).
 
-Wigglet needs an X11 session. GNOME shows tray icons only with the
+GNOME shows tray icons only with the
 [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/),
 which Ubuntu includes.
+
+#### Wayland
+
+Ubuntu and most other distributions use Wayland by default.
+
+- **GNOME** (Ubuntu, Fedora Workstation): there is nothing to set up. While Wigglet is on, GNOME
+  shows its orange sharing indicator, although Wigglet cannot see the screen; stopping it there
+  turns Wigglet off. The shortcut appears among the custom shortcuts in GNOME's settings while
+  Wigglet runs.
+- **KDE Plasma and others** ask once for the pointer and once for the shortcut. If your desktop has
+  no such window for shortcuts, or assigns no key (Hyprland), bind one to `wigglet --toggle` in its
+  settings.
+
+If something does not work, `wigglet --doctor` prints what your desktop offers; include it in a
+bug report.
 
 ### Windows
 
@@ -81,12 +101,15 @@ Download the **wigglet-windows-amd64.exe** from the [latest release](https://git
 
 Once running, Wigglet appears in your system tray:
 
-- Click the tray icon to open the menu, then "Toggle" to enable/disable jiggling
-- Use the keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere) to toggle
+- Click the tray icon to open the menu, then "Keep Awake" to turn jiggling on or off
+- Or use the keyboard shortcut (Cmd+Shift+J on macOS, Alt+Shift+J elsewhere). If another program
+  has it, the menu says so and you can choose a different one in the settings
+- `wigglet --toggle` does the same from a script or a shortcut of your desktop
+- Starting Wigglet while it is running opens the settings of the running copy
 - "Settings..." opens the settings window (see below)
 - "Check for Updates..." queries GitHub Releases immediately; if a newer
-  version exists, a "New version vX.Y.Z" row appears at the top of the menu
-  and opens the download page when clicked
+  version exists, the row changes to "Download vX.Y.Z..." and opens the
+  download page when clicked
 - Click "Quit" in the menu to exit the application
 
 ## Settings
@@ -103,6 +126,7 @@ changes apply immediately and persist to a JSON file:
 | Check Now | Immediate manual check (works even when automatic checks are off) |
 | Start at login | OS login item (SMAppService / registry Run key / `~/.config/autostart`) |
 | Start enabled | Whether jiggling is active right after launch |
+| Shortcut | The keys that turn jiggling on and off |
 
 Settings file locations:
 
@@ -112,7 +136,8 @@ Settings file locations:
 
 The `--interval` and `--amplitude` CLI flags still work and override the file
 for that single run. A missing or corrupt settings file falls back to
-defaults, so a bad hand-edit can never break startup.
+defaults, so a bad hand-edit can never break startup; the corrupt file is kept
+as `settings.corrupt.json`.
 
 ### Update checks
 
@@ -150,7 +175,7 @@ binary reports it via `wigglet --version`.
 
 ## Building from Source
 
-Requirements: [Blood 0.0.24](https://github.com/anomalyco/blood) (its installer sets it up, and
+Requirements: [Blood 0.0.28](https://github.com/anomalyco/blood) (its installer sets it up, and
 `package.blood` pins the version) and Clang; on macOS, the Xcode Command Line Tools.
 
 ```bash
@@ -172,10 +197,23 @@ WIGGLET_VERSION=1.2.3 ./build-linux-packages.sh
 WIGGLET_VERSION=1.2.3 ./build-linux-appimage.sh
 ```
 
-Linux builds additionally need `libx11-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev
-libcurl4-openssl-dev`. Windows builds need LLVM and the Visual Studio Build Tools with a Windows SDK;
+Linux builds additionally need `libx11-dev libxcb1-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev`. Windows builds need LLVM and the Visual Studio Build Tools with a Windows SDK;
 run `build.sh` from Git Bash. `BLOOD_TARGET=linux-x64 ./build.sh` cross-compiles, given a sysroot of
 the target.
+
+### Signing macOS builds
+
+Without an Apple Developer account, `tools/create-signing-certificate.sh` creates a self-signed
+certificate. An application signed with it keeps its permissions from one version to the next,
+because macOS recognizes it by the certificate; Gatekeeper's warning at the first launch remains.
+The script prints how to use the certificate for local builds and how to store it as the repository
+secrets `MACOS_CERTIFICATE` and `MACOS_CERTIFICATE_PASSWORD`, which the release workflow uses.
+Without them the signature is ad hoc.
+
+### Verifying a download
+
+Each release includes `SHA256SUMS`. In the folder with the download, run
+`sha256sum --check --ignore-missing SHA256SUMS`.
 
 ## Development
 

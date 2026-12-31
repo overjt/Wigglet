@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of an older one, except for releases.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 # The compiler version comes from the `toolchain` pin in package.blood.
 jobs:
   build_linux_arch:
@@ -26,12 +31,15 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     env:
       # Blood targets Haswell by default; releases must run on any x86-64 machine.
       BLOOD_CPU: generic
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Determine version
         shell: bash
@@ -45,20 +53,20 @@ jobs:
 
       - name: Set up Blood
         if: matrix.arch == 'amd64'
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.24
+        uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
 
       # The setup-blood action does not support Linux on arm64; the installer it runs does.
       - name: Set up Blood (arm64)
         if: matrix.arch == 'arm64'
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/v0.0.24/tools/install/install.sh
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.24
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/c3b7430d145ebedb7248e0b92a86780d14c8c211/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.28
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libx11-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev libcurl4-openssl-dev
+          sudo apt-get install -y clang libx11-dev libxcb1-dev libxtst-dev libgtk-3-dev libayatana-appindicator3-dev
 
       - name: Check and test
         shell: bash
@@ -79,13 +87,14 @@ jobs:
       - name: Check that the .deb installs and runs
         run: |
           sudo apt-get install -y ./build/*.deb
-          test "$(/usr/bin/wigglet --version)" = "$(dist/small/wigglet --version)"
+          test "$(/usr/bin/wigglet --version 2>&1)" = "Wigglet $VERSION"
+          /usr/bin/wigglet --doctor
 
       - name: Stage binary
         run: cp dist/small/wigglet "build/wigglet-$VERSION-linux-${{ matrix.arch }}"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wigglet-${{ env.VERSION }}-linux-${{ matrix.arch }}
           path: build/
@@ -103,11 +112,14 @@ jobs:
 
   build_windows:
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       BLOOD_CPU: generic
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Determine version
         shell: bash
@@ -123,8 +135,8 @@ jobs:
       - name: Set up Blood
         shell: pwsh
         run: |
-          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.24/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
-          & "$env:RUNNER_TEMP\install.ps1" -Version 0.0.24
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/c3b7430d145ebedb7248e0b92a86780d14c8c211/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version 0.0.28
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
 
       - name: Check and test
@@ -143,7 +155,7 @@ jobs:
         run: cp dist/small/wigglet.exe "wigglet-$VERSION-windows-amd64.exe"
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wigglet-${{ env.VERSION }}-windows-amd64.exe
           path: wigglet-${{ env.VERSION }}-windows-amd64.exe
@@ -151,9 +163,12 @@ jobs:
   build_macos:
     # The Blood compiler needs macOS 15; the binary it builds runs on 14.4 and later.
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Determine version
         shell: bash
@@ -166,7 +181,7 @@ jobs:
           echo "WIGGLET_VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Set up Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.24
+        uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
 
       - name: Check and test
         shell: bash
@@ -181,20 +196,29 @@ jobs:
       - name: Stage binary
         run: cp dist/small/wigglet "wigglet-$VERSION-darwin-arm64"
 
+      # Without the secrets, as in pull requests from forks, the signature is ad hoc.
       - name: Create macOS .app bundle
-        run: ./build-macos-app.sh
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          WIGGLET_SIGN_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -n "$CERTIFICATE" ]; then
+            printf '%s' "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/certificate.p12"
+            export WIGGLET_SIGN_P12="$RUNNER_TEMP/certificate.p12"
+          fi
+          ./build-macos-app.sh
 
       - name: Create macOS DMG installer
         run: ./build-macos-dmg.sh
 
       - name: Upload macOS binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wigglet-${{ env.VERSION }}-darwin-arm64
           path: wigglet-${{ env.VERSION }}-darwin-arm64
 
       - name: Upload macOS DMG installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Wigglet-${{ env.VERSION }}-Installer.dmg
           path: build/Wigglet-${{ env.VERSION }}-Installer.dmg
@@ -210,36 +234,40 @@ jobs:
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: wigglet-${{ env.VERSION }}-linux-*
           path: linux
           merge-multiple: true
 
       - name: Download Windows artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: wigglet-${{ env.VERSION }}-windows-amd64.exe
 
       - name: Download macOS artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: wigglet-${{ env.VERSION }}-darwin-arm64
 
       - name: Download macOS DMG installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Wigglet-${{ env.VERSION }}-Installer.dmg
 
+      - name: Write checksums
+        run: |
+          mkdir release
+          mv linux/* "wigglet-$VERSION-windows-amd64.exe" "wigglet-$VERSION-darwin-arm64" "Wigglet-$VERSION-Installer.dmg" release/
+          cd release
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           fail_on_unmatched_files: true
-          files: |
-            linux/*
-            wigglet-${{ env.VERSION }}-windows-amd64.exe
-            wigglet-${{ env.VERSION }}-darwin-arm64
-            Wigglet-${{ env.VERSION }}-Installer.dmg
+          files: release/*
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           draft: false

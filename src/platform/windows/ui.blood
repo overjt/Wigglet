@@ -16,10 +16,18 @@ const WM_TRAY: u32 = 0x8001
 /// `WM_APP + 2`: a [[wigglet.UiChange]] box posted by another thread.
 const WM_CHANGE: u32 = 0x8002
 
+/// `WM_APP + 3`: another copy of the program sent a [[wigglet.Command]].
+const WM_REQUEST: u32 = 0x8003
+const WM_SETTINGCHANGE: u32 = 0x001A
+const WM_DISPLAYCHANGE: u32 = 0x007E
+
 const HOTKEY_ID: i32 = 1
-const MOD_ALT: u32 = 1
-const MOD_SHIFT: u32 = 4
-const KEY_J: u32 = 0x4A
+const HOTKEY_ALT: u32 = 1
+const HOTKEY_CTRL: u32 = 2
+const HOTKEY_SHIFT: u32 = 4
+const HOTKEY_WIN: u32 = 8
+/// Holding the keys down does not toggle again and again.
+const HOTKEY_NO_REPEAT: u32 = 0x4000
 
 const TRAY_ICON_ID: u32 = 1
 const NIM_ADD: u32 = 0
@@ -28,16 +36,16 @@ const NIM_DELETE: u32 = 2
 /// Message, icon and tip are all set.
 const NIF_ALL: u32 = 7
 const ICON_VERSION: u32 = 0x00030000
-const ICON_SIZE: i32 = 32
+const SM_CXSMICON: i32 = 49
+/// `DPI_AWARENESS_CONTEXT_SYSTEM_AWARE`
+const DPI_SYSTEM_AWARE: i64 = -2
+const ANY_PROCESS: u32 = 0xFFFFFFFF
+const MB_ICONERROR: u32 = 0x10
 
-const MENU_TOGGLE_ID: i32 = 1
-const MENU_QUIT_ID: i32 = 2
-const MENU_NOTICE_ID: i32 = 3
-const MENU_CHECK_ID: i32 = 4
-const MENU_SETTINGS_ID: i32 = 5
 const MF_STRING: u32 = 0
+const MF_GRAYED: u32 = 1
+const MF_CHECKED: u32 = 8
 const MF_SEPARATOR: u32 = 0x800
-const MF_BYPOSITION: u32 = 0x400
 /// `TPM_RIGHTBUTTON | TPM_RETURNCMD`
 const TRACK_FLAGS: u32 = 0x102
 const SW_SHOWNORMAL: i32 = 1
@@ -48,24 +56,31 @@ pub shareable extern service TrayCallbacks {
 }
 
 @derive(Copy)
-struct Tray { window: Handle, instance: Handle, menu: Handle, icon_on: Handle, icon_off: Handle }
+struct Tray { window: Handle, instance: Handle, icon_on: Handle, icon_off: Handle }
 
 /// What the window procedures work on, in a thread-pinned `std.hot` box whose id is in each
 /// window's user data. Procedures copy what they need out of the box, so one that runs inside
 /// another never finds it taken.
 linear struct Ui {
     app: std.sync.Shared<wigglet.App>
+    status: wigglet.Status
     tray: Tray
-    /// The notice and the separator under it are the first two rows of the menu.
-    notice_shown: bool = false
+    /// What Explorer broadcasts when it starts again, having forgotten every icon.
+    taskbar_created: u32
     settings: Option<SettingsWindow> = .None
 }
 
-fn with_app(ui: u64, act: wigglet.App -> ()) {
+fn with_app<R>(ui: u64, act: wigglet.App -> R) -> R {
     let app = std.hot.with_box<Ui, std.sync.Shared<wigglet.App>>(ui) { u => u.app.share() }
     defer std.sync.Shared.release(move app)
     std.sync.Shared.with(app) { a => act(a) }
 }
+
+fn current_status(ui: u64) -> wigglet.Status {
+    std.hot.with_box<Ui, wigglet.Status>(ui) { u => u.status.clone() }
+}
+
+fn current_tray(ui: u64) -> Tray { std.hot.with_box<Ui, Tray>(ui) { u => u.tray } }
 
 fn settings_window(ui: u64) -> Option<SettingsWindow> {
     std.hot.with_box<Ui, Option<SettingsWindow>>(ui) { u => u.settings }
@@ -82,77 +97,131 @@ layer MessageQueue(window: Handle): wigglet.MainThread needs { Win32 } {
     }
 }
 
-fn show_change(ui: u64, tray: Tray, move change: wigglet.UiChange) needs { Win32 } {
+fn receive_change(ui: u64, move change: wigglet.UiChange) needs { Win32, SettingsCallbacks } {
     match change {
-        .Enabled(on) => { let _ = Win32.notify_icon(NIM_MODIFY, tray.icon_data(on)) }
-        .Notice(text) => show_notice(ui, tray.menu, text)
-        .Status(text) => {
-            if settings_window(ui) is .Some(w) { w.set_text(ID_STATUS, text ?? "") }
+        .Run(.Toggle) => toggle(ui)
+        .Run(.ShowSettings) => show_settings(ui)
+        _ => {
+            if (std.hot.with_box_mut<Ui, bool>(ui) { mut u => u.status.apply(change) }) { show_status(ui) }
         }
     }
 }
 
-/// Replaces the notice at the top of the menu, or removes it.
-fn show_notice(ui: u64, menu: Handle, text: Option<str>) needs { Win32 } {
-    let shown = std.hot.with_box<Ui, bool>(ui) { u => u.notice_shown }
-    if shown {
-        for _ in 0..2 { let _ = Win32.delete_menu(menu, 0, MF_BYPOSITION) }
-    }
-    if text is .Some(notice) {
-        let _ = Win32.insert_menu(menu, 0, MF_BYPOSITION | MF_STRING, MENU_NOTICE_ID.to_u64(), wide(notice))
-        let _ = Win32.insert_menu(menu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, wide(""))
-    }
-    let now_shown = text is .Some(_)
-    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.notice_shown = now_shown }
+/// Draws the status in the notification area and the settings window. The menu is made from it
+/// each time it opens.
+fn show_status(ui: u64) needs { Win32 } {
+    let status = current_status(ui)
+    let _ = Win32.notify_icon(NIM_MODIFY, current_tray(ui).icon_data(status))
+    if settings_window(ui) is .Some(w) { w.set_text(ID_STATUS, wigglet.update_status(status.update)) }
 }
 
-/// The notification-area icon in the given state.
-fn Tray.icon_data(t: Tray, on: bool) -> NotifyIconData {
+/// The notification-area icon for `s`.
+fn Tray.icon_data(t: Tray, s: wigglet.Status) -> NotifyIconData {
     let data = NotifyIconData {
         window: t.window
         id: TRAY_ICON_ID
         flags: NIF_ALL
         callback_message: WM_TRAY
-        icon: if on { t.icon_on } else { t.icon_off }
+        icon: if s.enabled { t.icon_on } else { t.icon_off }
     }
-    let tip = wide(if on { wigglet.config.TOOLTIP_ENABLED } else { wigglet.config.TOOLTIP_DISABLED })
-    for i in 0..tip.len() { data.tip[i] = tip[i] }
+    let tip = wide(wigglet.tooltip(s))
+    // The last unit stays the terminator.
+    for i in 0..data.tip.len() - 1 { if i < tip.len() { data.tip[i] = tip[i] } }
     data
 }
 
-fn toggle(ui: u64, tray: Tray) needs { Win32 } {
-    provide { MessageQueue(tray.window), wigglet.PostedUi } { with_app(ui) { app => app.toggle() } }
+fn toggle(ui: u64) needs { Win32 } {
+    provide { MessageQueue(current_tray(ui).window) } { with_app<()>(ui) { app => app.toggle() } }
 }
 
 /// Opens the menu at the pointer and does what the user picks.
-fn open_menu(ui: u64, tray: Tray) needs { Win32, SettingsCallbacks } {
+fn open_menu(ui: u64) needs { Win32, SettingsCallbacks } {
+    let window = current_tray(ui).window
+    let rows = wigglet.menu_rows(current_status(ui))
+    let .Some(menu) = Win32.create_menu() else { return }
     // Without this the menu would stay open when the user clicks elsewhere.
-    let _ = Win32.set_foreground(tray.window)
+    let _ = Win32.set_foreground(window)
+    // Picking nothing answers 0, so the ids start at 1.
+    for i in 0..rows.len() { add_menu_row(menu, i + 1, rows[i]) }
     let at = ScreenPoint {}
     let _ = Win32.cursor_position(mut at)
-    let picked = Win32.track_menu(tray.menu, TRACK_FLAGS, at.x, at.y, 0, tray.window, 0)
-    let _ = Win32.post_message(tray.window, WM_NULL, 0, 0)
-    match picked {
-        MENU_TOGGLE_ID => toggle(ui, tray)
-        MENU_CHECK_ID => with_app(ui) { app => app.request_update_check() }
-        MENU_SETTINGS_ID => show_settings(ui, tray)
-        MENU_NOTICE_ID => { let _ = Win32.shell_execute(0, wide("open"), wide(wigglet.RELEASES_PAGE_URL), 0, 0, SW_SHOWNORMAL) }
-        MENU_QUIT_ID => {
-            with_app(ui) { app => app.quit() }
-            let _ = Win32.destroy_window(tray.window)
+    let picked = Win32.track_menu(menu, TRACK_FLAGS, at.x, at.y, 0, window, 0)
+    let _ = Win32.post_message(window, WM_NULL, 0, 0)
+    let _ = Win32.destroy_menu(menu)
+    if picked <= 0 { return }
+    if rows[picked.to_u64() - 1].action is .Some(action) { perform(ui, action) }
+}
+
+fn add_menu_row(menu: Handle, id: u64, row: wigglet.MenuRow) needs { Win32 } {
+    if !row.visible { return }
+    let flags = if row.action is .None { MF_SEPARATOR } else { MF_STRING }
+    if !row.enabled { flags |= MF_GRAYED }
+    if row.checked == .Some(true) { flags |= MF_CHECKED }
+    // Windows shows what follows a tab in a column of its own.
+    let text = if row.shortcut is .Some(h) { "${row.label}\t${h.label()}" } else { row.label.clone() }
+    let _ = Win32.append_menu(menu, flags, id, wide(text))
+}
+
+fn perform(ui: u64, action: wigglet.MenuAction) needs { Win32, SettingsCallbacks } {
+    match action {
+        // Windows lets every program move the pointer.
+        .FixPointer => {}
+        // Another program has it: choose a different one.
+        .FixHotkey | .OpenSettings => show_settings(ui)
+        .Toggle => toggle(ui)
+        .CheckForUpdates => with_app<()>(ui) { app => app.request_update_check() }
+        .OpenRelease => { let _ = Win32.shell_execute(0, wide("open"), wide(wigglet.RELEASES_PAGE_URL), 0, 0, SW_SHOWNORMAL) }
+        .Quit => {
+            with_app<()>(ui) { app => app.quit() }
+            let _ = Win32.destroy_window(current_tray(ui).window)
         }
-        _ => {}
     }
 }
 
+fn hotkey_modifiers(h: wigglet.Hotkey) -> u32 {
+    let mask = HOTKEY_NO_REPEAT
+    if h.has(wigglet.MOD_ALT) { mask |= HOTKEY_ALT }
+    if h.has(wigglet.MOD_CTRL) { mask |= HOTKEY_CTRL }
+    if h.has(wigglet.MOD_SHIFT) { mask |= HOTKEY_SHIFT }
+    if h.has(wigglet.MOD_SUPER) { mask |= HOTKEY_WIN }
+    mask
+}
+
+/// Makes the shortcut in the settings the one that works.
+fn bind_hotkey(ui: u64) needs { Win32 } {
+    let window = current_tray(ui).window
+    let hotkey = with_app<wigglet.Hotkey>(ui) { app => app.settings().hotkey }
+    let _ = Win32.unregister_hotkey(window, HOTKEY_ID)
+    // The virtual-key codes of the letters are their upper-case ASCII codes.
+    let registered = Win32.register_hotkey(window, HOTKEY_ID, hotkey_modifiers(hotkey), hotkey.key.to_u32()) != 0
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u =>
+        u.status.hotkey = hotkey
+        u.status.hotkey_state = if registered { .Ready } else { .Taken }
+    }
+    show_status(ui)
+}
+
+/// Loads the icons again for the taskbar's current theme and size.
+fn refresh_icons(ui: u64) needs { Win32 } {
+    let loaded = try load_icons()
+    let .Ok((icon_on, icon_off)) = loaded else { return }
+    let old = current_tray(ui)
+    std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.tray = Tray { icon_on, icon_off, ..old } }
+    show_status(ui)
+    let _ = Win32.destroy_icon(old.icon_on)
+    let _ = Win32.destroy_icon(old.icon_off)
+}
+
 /// Shows the settings window, building it the first time.
-fn show_settings(ui: u64, tray: Tray) needs { Win32, SettingsCallbacks } {
+fn show_settings(ui: u64) needs { Win32, SettingsCallbacks } {
     if settings_window(ui) is .None {
+        let tray = current_tray(ui)
         let built = SettingsWindow.build(tray.instance, tray.window, ui)
         std.hot.with_box_mut<Ui, ()>(ui) { mut u => u.settings = built }
     }
     let .Some(w) = settings_window(ui) else { return }
-    with_app(ui) { app => w.show(app.settings()) }
+    w.show(with_app<wigglet.Settings>(ui) { app => app.settings() })
+    w.set_text(ID_STATUS, wigglet.update_status(current_status(ui).update))
 }
 
 @target(os: "windows")
@@ -162,18 +231,26 @@ fn tray_procedure(window: Handle, message: u32, wparam: u64, lparam: i64) -> i64
         let ui = Win32.window_long(window, USER_DATA)
         // Messages sent while the window is being created come before it has a box.
         if ui == 0 { return Win32.default_procedure(window, message, wparam, lparam) }
-        let tray = std.hot.with_box<Ui, Tray>(ui) { u => u.tray }
         match message {
-            WM_HOTKEY => toggle(ui, tray)
+            WM_HOTKEY => toggle(ui)
             WM_TRAY => {
-                if lparam == WM_LBUTTONUP || lparam == WM_RBUTTONUP { open_menu(ui, tray) }
+                if lparam == WM_LBUTTONUP || lparam == WM_RBUTTONUP { open_menu(ui) }
             }
-            WM_CHANGE => show_change(ui, tray, std.hot.box_into_inner<wigglet.UiChange>(wparam))
+            WM_CHANGE => receive_change(ui, std.hot.box_into_inner<wigglet.UiChange>(wparam))
+            WM_REQUEST => {
+                if wigglet.command_from((wparam & 0x7F).to_u8()) is .Some(command) { receive_change(ui, .Run(command)) }
+            }
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => refresh_icons(ui)
             WM_DESTROY => {
-                let _ = Win32.notify_icon(NIM_DELETE, tray.icon_data(false))
+                let _ = Win32.notify_icon(NIM_DELETE, current_tray(ui).icon_data(current_status(ui)))
                 Win32.post_quit(0)
             }
-            _ => return Win32.default_procedure(window, message, wparam, lparam)
+            _ => {
+                if message != (std.hot.with_box<Ui, u32>(ui) { u => u.taskbar_created }) {
+                    return Win32.default_procedure(window, message, wparam, lparam)
+                }
+                let _ = Win32.notify_icon(NIM_ADD, current_tray(ui).icon_data(current_status(ui)))
+            }
         }
     }
     0
@@ -182,24 +259,19 @@ fn tray_procedure(window: Handle, message: u32, wparam: u64, lparam: i64) -> i64
 /// An icon from PNG data, which Windows wants aligned to 4 bytes; a heap copy is.
 fn load_icon(png: [u8]) -> Handle needs { Win32 } fails { wigglet.StartupError } {
     let aligned: Vec<u8> = png.to_vec()
-    let made = Win32.create_icon(aligned, aligned.len().to_u32(), 1, ICON_VERSION, ICON_SIZE, ICON_SIZE, 0)
+    let size = Win32.system_metric(SM_CXSMICON)
+    let made = Win32.create_icon(aligned, aligned.len().to_u32(), 1, ICON_VERSION, size, size, 0)
     let .Some(icon) = made else { fail .CreateIconFailed }
     icon
 }
 
-fn create_menu() -> Handle needs { Win32 } fails { wigglet.StartupError } {
-    let .Some(menu) = Win32.create_menu() else { fail .CreatePopupMenuFailed }
-    add_menu_item(menu, MF_STRING, MENU_TOGGLE_ID, wigglet.config.MENU_TOGGLE)?
-    add_menu_item(menu, MF_SEPARATOR, 0, "")?
-    add_menu_item(menu, MF_STRING, MENU_CHECK_ID, wigglet.config.MENU_CHECK_UPDATES)?
-    add_menu_item(menu, MF_STRING, MENU_SETTINGS_ID, wigglet.config.MENU_SETTINGS)?
-    add_menu_item(menu, MF_SEPARATOR, 0, "")?
-    add_menu_item(menu, MF_STRING, MENU_QUIT_ID, wigglet.config.MENU_QUIT)?
-    menu
-}
-
-fn add_menu_item(menu: Handle, kind: u32, id: i32, text: str) needs { Win32 } fails { wigglet.StartupError } {
-    if Win32.append_menu(menu, kind, id.to_u64(), wide(text)) == 0 { fail .AppendMenuFailed }
+/// The icons for on and off, in the color that shows on the taskbar.
+fn load_icons() -> (Handle, Handle) needs { Win32 } fails { wigglet.StartupError } {
+    if taskbar_is_light() {
+        (load_icon(wigglet.icons.ON)?, load_icon(wigglet.icons.OFF)?)
+    } else {
+        (load_icon(wigglet.icons.ON_WHITE)?, load_icon(wigglet.icons.OFF_WHITE)?)
+    }
 }
 
 fn create_tray() -> Tray needs { Win32, TrayCallbacks } fails { wigglet.StartupError } {
@@ -210,21 +282,37 @@ fn create_tray() -> Tray needs { Win32, TrayCallbacks } fails { wigglet.StartupE
         class_name: Win32.duplicate(wide(TRAY_CLASS))
     }
     if Win32.register_class(class) == 0 { fail .RegisterClassFailed }
-    let icon_on = load_icon(wigglet.icons.ON_WHITE)?
-    let icon_off = load_icon(wigglet.icons.OFF_WHITE)?
-    let menu = create_menu()?
+    let (icon_on, icon_off) = load_icons()?
     let created = Win32.create_window(0, wide(TRAY_CLASS), wide(TRAY_CLASS), 0, 0, 0, 0, 0, .None, 0, instance, 0)
     let .Some(window) = created else { fail .CreateWindowFailed }
-    Tray { window, instance, menu, icon_on, icon_off }
+    Tray { window, instance, icon_on, icon_off }
 }
 
 /// Every interface [[run]] needs from the operating system.
-pub bundle System = { Win32, WinHttp, TrayCallbacks }
+pub bundle System = { Win32, TrayCallbacks }
+
+/// Hands `command` to the copy that is running already; false when there is none.
+pub fn send_command(command: wigglet.Command) -> bool needs { Win32 } {
+    let .Some(window) = Win32.find_window(wide(TRAY_CLASS), 0) else { return false }
+    // Only the program the user just started may let another one open a window in front.
+    let _ = Win32.allow_foreground(ANY_PROCESS)
+    Win32.post_message(window, WM_REQUEST, command.code().to_u64(), 0) != 0
+}
+
+/// Shows why the program cannot start.
+pub fn show_error(text: str) needs { Win32 } {
+    let _ = Win32.message_box(0, wide(text), wide(wigglet.config.APP_NAME), MB_ICONERROR)
+}
 
 /// Shows the tray icon and runs `app` until the user quits.
-pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64) needs { System, std.sys.Clock, std.tasks.Tasks } fails { wigglet.StartupError } {
+pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64)
+    needs { System, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { wigglet.StartupError } {
+    // Before the first window, or Windows stretches everything on dense displays.
+    let _ = Win32.set_dpi_awareness(DPI_SYSTEM_AWARE)
     let tray = create_tray()?
-    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), tray }) {
+    let status = wigglet.Status { hotkey: std.sync.Shared.with(app) { a => a.settings().hotkey } }
+    let taskbar_created = Win32.named_message(wide("TaskbarCreated"))
+    let ui = match move std.hot.try_box_new<Ui>(Ui { app: app.share(), status, tray, taskbar_created }) {
         .Ok(id) => id
         .Err(rejected) => {
             let Ui { app: unused, .. } = move rejected
@@ -233,18 +321,16 @@ pub fn run(app: std.sync.Shared<wigglet.App>, seed: u64) needs { System, std.sys
         }
     }
     let _ = Win32.set_window_long(tray.window, USER_DATA, ui)
-    if Win32.notify_icon(NIM_ADD, tray.icon_data(false)) == 0 { fail .ShellNotifyIconFailed }
-    if Win32.register_hotkey(tray.window, HOTKEY_ID, MOD_ALT | MOD_SHIFT, KEY_J) == 0 {
-        let _ = Win32.notify_icon(NIM_DELETE, tray.icon_data(false))
-        fail .RegisterHotKeyFailed
+    // Fails at login while the taskbar does not exist yet; it announces itself once it does.
+    let _ = Win32.notify_icon(NIM_ADD, tray.icon_data(current_status(ui)))
+    bind_hotkey(ui)
+    provide { Mouse, MessageQueue(tray.window) } {
+        // Other copies send a message instead of using a socket.
+        std.sync.Shared.with(app) { a => a.run(seed, .None) { run_message_loop() } }
     }
-    provide { Mouse, MessageQueue(tray.window), wigglet.PostedUi, NativeHttp } {
-        std.sync.Shared.with(app) { a => a.run(seed) { run_message_loop() } }
-    }
-    let _ = Win32.destroy_menu(tray.menu)
-    let _ = Win32.destroy_icon(tray.icon_on)
-    let _ = Win32.destroy_icon(tray.icon_off)
-    let Ui { app: shared, .. } = std.hot.box_into_inner<Ui>(ui)
+    let Ui { app: shared, tray: last, .. } = std.hot.box_into_inner<Ui>(ui)
+    let _ = Win32.destroy_icon(last.icon_on)
+    let _ = Win32.destroy_icon(last.icon_off)
     std.sync.Shared.release(move shared)
 }
 

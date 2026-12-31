@@ -1,0 +1,41 @@
+/// `wigglet --doctor`: which of the ways to move the pointer and to get a shortcut this session has.
+namespace wigglet.linux
+
+/// The version of a portal; `.None` when the desktop does not have it.
+fn portal_version(bus: Bus, portal: Endpoint) -> Option<u32> needs { GDBus } {
+    let properties = Endpoint { name: PORTAL.clone(), path: PORTAL_PATH.clone(), interface: "org.freedesktop.DBus.Properties" }
+    let .Some(answer) = bus.ask(properties, "Get", "('${portal.interface}', 'version')", REGISTRY_TIMEOUT_MS) else { return .None }
+    let boxed = GDBus.child(answer, 0)
+    let value = GDBus.child(boxed, 0)
+    let version = GDBus.number(value)
+    GDBus.unref(value)
+    GDBus.unref(boxed)
+    GDBus.unref(answer)
+    .Some(version)
+}
+
+fn has_mutter(bus: Bus) -> bool needs { GDBus } {
+    let peer = Endpoint { name: MUTTER.name.clone(), path: MUTTER.path.clone(), interface: "org.freedesktop.DBus.Peer" }
+    let .Some(answer) = bus.ask(peer, "Ping", "()", SHELL_TIMEOUT_MS) else { return false }
+    GDBus.unref(answer)
+    true
+}
+
+fn describe_portal(name: str, version: Option<u32>) -> str {
+    if version is .Some(v) { "the $name portal, version $v" } else { "none: this desktop has no $name portal" }
+}
+
+/// What each part of the program would use, one per line.
+pub fn diagnose() -> str needs { GDBus, std.sys.Env, std.sys.Process } {
+    let desktop = std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "unknown"
+    if !session_is_wayland() { return "session: X11\ndesktop: $desktop\npointer: XTest\nshortcut: grabbed key\n" }
+    let head = "session: Wayland\ndesktop: $desktop\n"
+    let .Some(bus) = GDBus.get(SESSION_BUS, 0, 0) else { return "${head}pointer: none: no session bus\nshortcut: none: no session bus\n" }
+    let pointer = if has_mutter(bus) { "GNOME's compositor" } else { describe_portal("RemoteDesktop", portal_version(bus, REMOTE_DESKTOP)) }
+    let shortcut = if is_gnome() && shortcut_list() is .Some(_) {
+        "GNOME's custom shortcuts"
+    } else {
+        describe_portal("GlobalShortcuts", portal_version(bus, GLOBAL_SHORTCUTS))
+    }
+    "${head}pointer: $pointer\nshortcut: $shortcut\n"
+}
